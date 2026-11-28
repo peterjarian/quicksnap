@@ -22,6 +22,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/quicksnap"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+# ACP registry snapshot + provider icons (refresh with scripts/update-acp-registry.sh).
+cp Resources/acp-registry.json "$APP/Contents/Resources/"
+cp -R Resources/ProviderIcons "$APP/Contents/Resources/ProviderIcons"
 
 # App icon: compile the Icon Composer bundle (Liquid Glass on macOS 26+, .icns fallback for older).
 xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" \

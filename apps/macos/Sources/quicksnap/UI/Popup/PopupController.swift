@@ -48,6 +48,7 @@ final class PopupController: NSObject, NSWindowDelegate {
     var onClose: (() -> Void)?
     var onCrop: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onOpenSetup: (() -> Void)?
     var onStopRecording: (() -> Void)?
     /// `--demo`: never auto-hide, and allow window capture.
     var demo = false { didSet { panel.sharingType = demo ? .readOnly : .none } }
@@ -70,6 +71,7 @@ final class PopupController: NSObject, NSWindowDelegate {
                 self.close()
             },
             openSettings: { [weak self] in self?.onOpenSettings?(); self?.close() },
+            openSetup: { [weak self] in self?.onOpenSetup?(); self?.close() },
             stopRecording: { [weak self] in self?.onStopRecording?() },
             hover: { [weak self] in self?.setHovering($0) },
             engaged: { [weak self] in self?.engage() }

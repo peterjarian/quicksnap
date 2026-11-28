@@ -8,6 +8,8 @@ struct PopupActions {
     var open: () -> Void
     var reveal: () -> Void
     var openSettings: () -> Void
+    /// Opens the AI provider setup (install, sign in).
+    var openSetup: () -> Void
     var stopRecording: () -> Void
     var hover: (Bool) -> Void
     /// The user started working with the popup (focused the AI field, used a menu…).
@@ -53,7 +55,7 @@ private struct CaptureCard: View {
                 promptField
                 status
             } else {
-                SetupNotice(state: ai.state, provider: Settings.shared.provider, openSettings: actions.openSettings)
+                SetupNotice(state: ai.state, provider: Settings.shared.provider, openSettings: actions.openSetup)
             }
         }
         .padding(10)
@@ -179,7 +181,8 @@ private struct CaptureCard: View {
 
     private func fix(for error: Error?) -> (String, () -> Void)? {
         switch error as? AIEditor.AIError {
-        case .cliNotFound, .pathInvalid: return ("Set Up…", actions.openSettings)
+        case .cliNotFound, .pathInvalid: return ("Set Up…", actions.openSetup)
+        case .notSignedIn(let p) where p.isACP: return ("Sign In…", actions.openSetup)
         case .notSignedIn: return ("Open Terminal", { Self.openTerminal() })
         case .timedOut, .failed, .badOutput: return ("Try Again", session.retry)
         case nil: return nil
@@ -340,6 +343,7 @@ private struct SetupNotice: View {
 
     private var title: String {
         switch state {
+        case .missing where provider.isACP: return "\(provider.name) isn't set up yet"
         case .missing: return "AI edits need \(provider.name)"
         case .badPath: return "\(provider.name) wasn't found where Settings points"
         default: return "\(provider.name) isn't working"
@@ -348,6 +352,7 @@ private struct SetupNotice: View {
 
     private var detail: String {
         switch state {
+        case .missing where provider.isACP: return "Finish setting it up once and QuickSnap uses your own account."
         case .missing: return "Install it once and QuickSnap uses your existing login."
         case .badPath(let p): return p
         case .broken(let m): return m

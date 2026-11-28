@@ -82,6 +82,7 @@ enum Demo {
             await settings("10-settings-ready", state: ready)
             await settings("11-settings-cli-missing", state: .missing)
             await settings("12-settings-bad-path", state: .badPath("/usr/local/bin/claude-old"))
+            await setupScreens(app)
             let w = app.showWindow("permissions", title: "QuickSnap Permissions", view: PermissionsView())
             w.sharingType = .readOnly
             try? await Task.sleep(for: .milliseconds(700))
@@ -89,6 +90,56 @@ enum Demo {
             print("done")
             exit(0)
         }
+    }
+
+    /// The AI provider setup in each state, plus Settings with an ACP agent chosen.
+    private static func setupScreens(_ app: AppDelegate) async {
+        func setup(_ name: String, select: AIProvider, query: String = "", wait: Int = 1200,
+                   _ configure: (ProviderSetupModel) -> Void = { _ in }) async {
+            let model = ProviderSetupModel(selection: select)
+            model.demo = true
+            model.query = query
+            configure(model)
+            let w = app.showWindow("setup", title: "Set Up AI Edits", view: ProviderSetupView(model: model, onDone: {}))
+            w.sharingType = .readOnly
+            try? await Task.sleep(for: .milliseconds(wait))
+            shoot(w.windowNumber, name)
+            w.close()
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        let models = Settings.shared.acpModelOptions(for: "claude-acp").isEmpty
+            ? [.init(id: "default", name: "Default"), .init(id: "haiku", name: "Haiku"), .init(id: "sonnet", name: "Sonnet")]
+            : Settings.shared.acpModelOptions(for: "claude-acp")
+        await setup("15-setup-choose", select: .claude)
+        await setup("16-setup-search", select: .acp("gemini"), query: "gem")
+        await setup("17-setup-downloading", select: .acp("goose")) { $0.pin(.connect, .installing(0.42)) }
+        await setup("18-setup-sign-in", select: .acp("gemini")) {
+            $0.pin(.connect, .needsAuth([
+                .init(id: "oauth-personal", name: "Log in with Google", description: "Opens your browser to sign in.", type: "agent", args: [], env: [:]),
+                .init(id: "gemini-api-key", name: "Use a Gemini API key", description: "Sign in from Terminal.", type: "terminal", args: [], env: [:]),
+            ]))
+        }
+        await setup("19-setup-ready", select: .acp("claude-acp")) {
+            $0.pin(.connect, .ready("v0.113.0 · installed by QuickSnap"), models: models, model: "haiku")
+        }
+        await setup("20-setup-needs-node", select: .acp("qwen-code")) { $0.pin(.connect, .missingRunner("npx")) }
+
+        // Settings with an ACP agent, without changing the user's saved choice.
+        let s = Settings.shared
+        let saved = (s.provider, s.acpModels)
+        s.provider = .acp("claude-acp")
+        s.setACPModelOptions(models, for: "claude-acp")
+        s.model = "haiku"
+        AIStatus.shared.pinned = .ready(path: NSString(string: "~/Library/Application Support/QuickSnap/Agents/claude-acp/0.113.0/claude-agent-acp").expandingTildeInPath,
+                                        version: "v0.113.0")
+        let w = app.showWindow("settings", title: "QuickSnap Settings", view: SettingsView())
+        w.sharingType = .readOnly
+        try? await Task.sleep(for: .milliseconds(900))
+        shoot(w.windowNumber, "21-settings-acp")
+        w.close()
+        s.provider = saved.0
+        s.acpModels = saved.1
+        try? await Task.sleep(for: .milliseconds(250))
     }
 
     private static func shoot(_ windowNumber: Int, _ name: String) {

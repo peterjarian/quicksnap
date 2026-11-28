@@ -27,24 +27,92 @@ enum TriggerMode: String, CaseIterable, Identifiable {
     }
 }
 
-enum AIProvider: String, CaseIterable, Identifiable {
+/// Who runs AI edits: the user's own `claude` / `codex` CLI, or any agent from the
+/// ACP registry (spoken to over the Agent Client Protocol).
+enum AIProvider: Hashable, Identifiable {
     case claude, codex
+    case acp(String) // registry id
+
+    static let builtIn: [AIProvider] = [.claude, .codex]
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "claude": self = .claude
+        case "codex": self = .codex
+        case let s where s.hasPrefix("acp:") && s.count > 4: self = .acp(String(s.dropFirst(4)))
+        default: return nil
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .claude: return "claude"
+        case .codex: return "codex"
+        case .acp(let id): return "acp:\(id)"
+        }
+    }
+
     var id: String { rawValue }
-    var name: String { self == .claude ? "Claude Code" : "Codex" }
-    var binaryName: String { rawValue }
-    var defaultModel: String { self == .claude ? "haiku" : "gpt-6-luna" }
+    var isACP: Bool { if case .acp = self { return true } else { return false } }
+    var acpAgent: ACPAgent? { if case .acp(let id) = self { return ACPRegistry.lookup(id) } else { return nil } }
+
+    var name: String {
+        switch self {
+        case .claude: return "Claude Code"
+        case .codex: return "Codex"
+        case .acp(let id): return acpAgent?.name ?? id
+        }
+    }
+
+    /// Registry icon to show for this provider (the built-in CLIs borrow their ACP twins').
+    var iconID: String {
+        switch self {
+        case .claude: return "claude-acp"
+        case .codex: return "codex-acp"
+        case .acp(let id): return id
+        }
+    }
+
+    var binaryName: String {
+        switch self {
+        case .claude: return "claude"
+        case .codex: return "codex"
+        case .acp(let id): return id
+        }
+    }
+
+    /// Empty for ACP agents: they use their own default unless the user picks a model.
+    var defaultModel: String {
+        switch self {
+        case .claude: return "haiku"
+        case .codex: return "gpt-6-luna"
+        case .acp: return ""
+        }
+    }
+
     /// Small, fast models worth offering; the user can still type any other.
     var suggestedModels: [(id: String, label: String)] {
         switch self {
         case .claude: return [("haiku", "Haiku · fastest"), ("sonnet", "Sonnet"), ("opus", "Opus · slowest")]
         case .codex: return [("gpt-6-luna", "gpt-6-luna · fastest")]
+        case .acp(let id): return [("", "Agent default")] + Settings.shared.acpModelOptions(for: id).map { ($0.id, $0.name) }
         }
     }
+
     var installCommand: String {
-        self == .claude ? "curl -fsSL https://claude.ai/install.sh | bash" : "npm install -g @openai/codex"
+        switch self {
+        case .claude: return "curl -fsSL https://claude.ai/install.sh | bash"
+        case .codex: return "npm install -g @openai/codex"
+        case .acp: return ""
+        }
     }
+
     var installURL: URL {
-        URL(string: self == .claude ? "https://docs.claude.com/en/docs/claude-code/setup" : "https://github.com/openai/codex")!
+        switch self {
+        case .claude: return URL(string: "https://docs.claude.com/en/docs/claude-code/setup")!
+        case .codex: return URL(string: "https://github.com/openai/codex")!
+        case .acp: return acpAgent?.homepage ?? URL(string: "https://agentclientprotocol.com/get-started/registry")!
+        }
     }
 }
 
@@ -76,33 +144,81 @@ final class Settings: ObservableObject {
     @Published var provider: AIProvider { didSet { d.set(provider.rawValue, forKey: "provider") } }
     @Published var claudeModel: String { didSet { d.set(claudeModel, forKey: "claudeModel") } }
     @Published var codexModel: String { didSet { d.set(codexModel, forKey: "codexModel") } }
+    /// Chosen model per ACP agent id ("" = the agent's default).
+    @Published var acpModels: [String: String] { didSet { d.set(acpModels, forKey: "acpModels") } }
     @Published var claudePath: String { didSet { d.set(claudePath, forKey: "claudePath") } }
     @Published var codexPath: String { didSet { d.set(codexPath, forKey: "codexPath") } }
     /// Where captures are saved; nil = ~/Pictures/QuickSnap.
     @Published var capturesPath: String? { didSet { d.set(capturesPath, forKey: "capturesPath") } }
+    /// The one-time AI provider setup has been completed (or skipped).
+    @Published var providerSetupDone: Bool { didSet { d.set(providerSetupDone, forKey: "providerSetupDone") } }
+    /// Models each ACP agent reported during setup, so Settings can offer them.
+    @Published private var acpModelCatalog: [String: [ACPSession.ModelOption]] {
+        didSet { d.set(try? JSONEncoder().encode(acpModelCatalog), forKey: "acpModelCatalog") }
+    }
 
     private init() {
         trigger = TriggerMode(rawValue: d.string(forKey: "trigger") ?? "") ?? .either
         provider = AIProvider(rawValue: d.string(forKey: "provider") ?? "") ?? .claude
         claudeModel = d.string(forKey: "claudeModel") ?? AIProvider.claude.defaultModel
         codexModel = d.string(forKey: "codexModel") ?? AIProvider.codex.defaultModel
+        acpModels = d.dictionary(forKey: "acpModels") as? [String: String] ?? [:]
         claudePath = d.string(forKey: "claudePath") ?? ""
         codexPath = d.string(forKey: "codexPath") ?? ""
         capturesPath = d.string(forKey: "capturesPath")
+        providerSetupDone = d.bool(forKey: "providerSetupDone")
+        acpModelCatalog = d.data(forKey: "acpModelCatalog")
+            .flatMap { try? JSONDecoder().decode([String: [ACPSession.ModelOption]].self, from: $0) } ?? [:]
     }
 
     var model: String {
-        get { provider == .claude ? claudeModel : codexModel }
-        set { if provider == .claude { claudeModel = newValue } else { codexModel = newValue } }
+        get { model(for: provider) }
+        set {
+            switch provider {
+            case .claude: claudeModel = newValue
+            case .codex: codexModel = newValue
+            case .acp(let id): acpModels[id] = newValue
+            }
+        }
     }
 
+    func model(for p: AIProvider) -> String {
+        switch p {
+        case .claude: return claudeModel
+        case .codex: return codexModel
+        case .acp(let id): return acpModels[id] ?? ""
+        }
+    }
+
+    /// Custom binary path; only the built-in CLIs have one (ACP agents are managed by QuickSnap).
     var path: String {
         get { pathOverride(for: provider) }
-        set { if provider == .claude { claudePath = newValue } else { codexPath = newValue } }
+        set {
+            switch provider {
+            case .claude: claudePath = newValue
+            case .codex: codexPath = newValue
+            case .acp: break
+            }
+        }
     }
 
-    func pathOverride(for p: AIProvider) -> String { p == .claude ? claudePath : codexPath }
-    var providerLabel: String { "\(provider.name) · \(model)" }
+    func pathOverride(for p: AIProvider) -> String {
+        switch p {
+        case .claude: return claudePath
+        case .codex: return codexPath
+        case .acp: return ""
+        }
+    }
+
+    func acpModelOptions(for id: String) -> [ACPSession.ModelOption] { acpModelCatalog[id] ?? [] }
+    func setACPModelOptions(_ options: [ACPSession.ModelOption], for id: String) { acpModelCatalog[id] = options }
+
+    var providerLabel: String {
+        let m = model
+        guard !m.isEmpty else { return provider.name }
+        let label = provider.isACP ? provider.suggestedModels.first { $0.id == m }?.label ?? m : m
+        return "\(provider.name) · \(label)"
+    }
 
     var capturesFolder: URL {
         let url = capturesPath.map { URL(fileURLWithPath: $0, isDirectory: true) }

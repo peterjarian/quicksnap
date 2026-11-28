@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startHotkey()
         AIEditor.prepare()
         AIStatus.shared.refresh(full: false)
-        if !Permissions.allGranted { showPermissions() }
+        if !Permissions.allGranted { showPermissions() } else if !settings.providerSetupDone { showProviderSetup() }
     }
 
     private func startHotkey() {
@@ -207,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.showCropEditor(for: session)
         }
         controller.onOpenSettings = { [weak self] in self?.showSettings() }
+        controller.onOpenSetup = { [weak self] in self?.showProviderSetup(connecting: Settings.shared.provider) }
         controller.onStopRecording = { [weak self] in self?.requestStop() }
         popup = controller
         controller.show()
@@ -244,6 +245,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func showPermissions() {
         showWindow("permissions", title: "QuickSnap Permissions", view: PermissionsView(onDone: { [weak self] in
             self?.windows["permissions"]?.close()
+            if self?.settings.providerSetupDone == false { self?.showProviderSetup() }
+        }))
+    }
+
+    @objc func showProviderSetupFromMenu() { showProviderSetup() }
+
+    /// The AI provider setup. `connecting` jumps straight to installing / signing in to that provider.
+    @discardableResult
+    func showProviderSetup(connecting provider: AIProvider? = nil) -> NSWindow {
+        windows["setup"]?.close()
+        let model = ProviderSetupModel(selection: provider ?? settings.provider)
+        if provider != nil { model.connect() }
+        return showWindow("setup", title: "Set Up AI Edits", view: ProviderSetupView(model: model, onDone: { [weak self] in
+            self?.windows["setup"]?.close()
         }))
     }
 
@@ -360,6 +375,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let p = item("Grant Permissions…", #selector(showPermissions))
             p.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
             menu.addItem(p)
+        }
+        if !AIStatus.shared.state.isUsable {
+            let ai = item("Set Up AI Edits…", #selector(showProviderSetupFromMenu))
+            ai.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+            menu.addItem(ai)
         }
         let s = item("Settings…", #selector(showSettings), key: ",")
         s.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)

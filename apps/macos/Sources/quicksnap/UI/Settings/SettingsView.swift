@@ -37,26 +37,26 @@ struct SettingsView: View {
             }
 
             Section {
-                SettingRow("Provider", icon: "sparkles", color: .purple) {
-                    Picker("", selection: Binding(
-                        get: { settings.provider },
-                        set: { p in wantsCustomModel = false; settings.provider = p }
-                    )) {
-                        ForEach(AIProvider.allCases) { Text($0.name).tag($0) }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
+                HStack(spacing: 10) {
+                    ProviderIconTile(provider: settings.provider, size: 22)
+                    Text("Provider")
+                    Spacer()
+                    Text(settings.provider.name).foregroundStyle(.secondary)
+                    Button("Change…") { wantsCustomModel = false; openSetup(nil) }
                 }
                 SettingRow("Model", icon: "cpu", color: .indigo) { modelPicker }
                 if customModel {
-                    TextField("Model name", text: $settings.model, prompt: Text(settings.provider.defaultModel))
+                    TextField("Model name", text: $settings.model,
+                              prompt: Text(settings.provider.isACP ? "Model id" : settings.provider.defaultModel))
                         .textFieldStyle(.roundedBorder)
                 }
                 statusRow
             } header: {
                 Text("AI edits")
             } footer: {
-                Text("QuickSnap runs the \(settings.provider.name) you're already signed into. No API key needed. It edits with QuickSnap's own tools (exact text detection, blur, crop, arrows…), so a small, fast model is plenty.")
+                Text(settings.provider.isACP
+                     ? "QuickSnap runs \(settings.provider.name) over the Agent Client Protocol with your own account. It edits with QuickSnap's own tools (exact text detection, blur, crop, arrows…), so a small, fast model is plenty."
+                     : "QuickSnap runs the \(settings.provider.name) you're already signed into. No API key needed. It edits with QuickSnap's own tools (exact text detection, blur, crop, arrows…), so a small, fast model is plenty.")
                     .settingsFooter()
             }
 
@@ -144,6 +144,11 @@ struct SettingsView: View {
                            detail: [version, tilde(path)].filter { !$0.isEmpty }.joined(separator: " · "))
                 Spacer()
                 if !settings.path.isEmpty { Button("Use Default") { setPath("") } }
+            case .missing where p.isACP:
+                StatusLine(symbol: "exclamationmark.triangle.fill", color: .orange,
+                           title: "\(p.name) isn't set up", detail: "AI edits are off until it is.")
+                Spacer()
+                Button("Set Up…") { openSetup(p) }
             case .missing:
                 StatusLine(symbol: "exclamationmark.triangle.fill", color: .orange,
                            title: "\(p.name) isn't installed", detail: "AI edits are off until it is.")
@@ -195,6 +200,10 @@ struct SettingsView: View {
         }
         .padding(16)
         .frame(width: 400)
+    }
+
+    private func openSetup(_ p: AIProvider?) {
+        (NSApp.delegate as? AppDelegate)?.showProviderSetup(connecting: p)
     }
 
     private func chooseCapturesFolder() {

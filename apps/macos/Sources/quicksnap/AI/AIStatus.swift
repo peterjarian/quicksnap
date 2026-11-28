@@ -45,6 +45,18 @@ final class AIStatus: ObservableObject {
             try? await Task.sleep(for: .milliseconds(400))
             if gen == generation { state = .checking }
         }
+        if case .acp(let id) = provider {
+            Task {
+                let next: State = await Task.detached {
+                    guard let agent = ACPRegistry.lookup(id), let launch = try? ACPInstaller.launch(for: agent) else { return .missing }
+                    return .ready(path: launch.executable, version: "v\(agent.version)")
+                }.value
+                guard gen == generation, pinned == nil else { return }
+                generation += 1
+                state = next
+            }
+            return
+        }
         Task {
             let resolved: Result<String, Error> = await Task.detached {
                 Result { try AIEditor.resolveBinary(provider, override: override) }

@@ -6,9 +6,9 @@ A tiny macOS menu-bar app for screenshots and screen recordings, with AI edits.
 - **Hold them for a second** to start recording. Recording continues hands-free; tap ⌘⌘ again to stop.
 - **Edit with a sentence**, like "blur the email addresses" or "trim the first 2 seconds".
 
-AI edits run through the `claude` (Claude Code) or `codex` CLI you're already signed into, so there's no API key. QuickSnap gives the model its own MCP tools: on-device text and face detection (Apple Vision) for exact boxes; blur, redact, highlight and crop for screenshots and recordings (in recordings optionally for part of the time); arrows and labels for screenshots; trim for recordings; and an `ffmpeg` tool for everything else (rotate, resize, speed up, colours). The model decides where; QuickSnap does the pixel work locally at full resolution. The model gets no shell: the `ffmpeg` tool runs ffmpeg directly on the current file and only accepts a filtergraph and output options, never paths or URLs.
+AI edits run through the `claude` (Claude Code) or `codex` CLI you're already signed into, so there's no API key. QuickSnap gives the model its own MCP tools. Edits run on ffmpeg: blur, redact, highlight, crop and trim are ffmpeg commands QuickSnap builds (in recordings optionally for part of the time), and a raw `ffmpeg` tool covers everything else (rotate, resize, speed up, colours). QuickSnap's own code only does what ffmpeg can't: on-device text and face detection (Apple Vision) for exact boxes, showing frames, and drawing arrows and labels on screenshots. The model decides where; the pixel work happens locally at full resolution. The model gets no shell: the `ffmpeg` tool runs ffmpeg directly on the current file and only accepts a filtergraph and output options, never paths or URLs.
 
-ffmpeg comes from the app bundle if the build included one, otherwise from your `PATH` (`brew install ffmpeg`). Without it, AI edits fall back to built-in crop/rotate/scale for screenshots and trim/crop/scale for videos.
+AI edits need ffmpeg. It comes from the app bundle if the build included one, otherwise from your `PATH` (`brew install ffmpeg`). Without it, an AI edit stops with a message saying so.
 
 ## Requirements
 

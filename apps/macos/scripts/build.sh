@@ -29,8 +29,8 @@ xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" \
   --output-partial-info-plist /dev/null >/dev/null
 
 # ffmpeg for AI edits (blur/redact/trim videos and more). Not in git: bundle one from
-# $FFMPEG_PATH, or apps/macos/vendor/ffmpeg/ffmpeg if present. Without it the app falls back to
-# an ffmpeg on the user's PATH (e.g. Homebrew), or to the built-in tools only.
+# $FFMPEG_PATH, or apps/macos/vendor/ffmpeg/ffmpeg if present. Without it the app uses an ffmpeg
+# on the user's PATH (e.g. Homebrew); AI edits don't work with neither.
 FFMPEG="${FFMPEG_PATH:-}"
 [ -z "$FFMPEG" ] && [ -x vendor/ffmpeg/ffmpeg ] && FFMPEG=vendor/ffmpeg/ffmpeg
 if [ -n "$FFMPEG" ]; then

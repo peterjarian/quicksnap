@@ -60,11 +60,15 @@ enum AIEditor {
         let k = MCPServer.viewScale(size)
         description += String(format: " Shown to you at %.0f×%.0f.\nInstruction: %@",
                               (size.width * k).rounded(), (size.height * k).rounded(), instruction)
-        let ffmpeg = FFmpeg.locate(searchPath: loginPATH)
-        let system = MCPServer.instructions(isVideo: isVideo, hasFFmpeg: ffmpeg != nil)
+        // Every edit runs on ffmpeg, so stop here (before starting the model) if it's missing.
+        guard let ffmpeg = FFmpeg.locate(searchPath: loginPATH) else {
+            try? FileManager.default.removeItem(at: dir)
+            throw AIError.failed("AI edits need ffmpeg, which QuickSnap couldn't find. Install it with `brew install ffmpeg`.")
+        }
+        let system = MCPServer.instructions(isVideo: isVideo)
         let server = Bundle.main.executablePath ?? CommandLine.arguments[0]
-        // The MCP server's arguments; passing ffmpeg's path keeps the tools in step with the prompt.
-        let serverArgs = ["--mcp", dir.path, "--ffmpeg", ffmpeg ?? "none"]
+        // The MCP server gets the ffmpeg we found, so both use the same binary.
+        let serverArgs = ["--mcp", dir.path, "--ffmpeg", ffmpeg]
 
         let finalText: String
         do {

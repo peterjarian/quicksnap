@@ -52,7 +52,8 @@ jobs:
           fi
 
           # JSON output instead of scraping stdout: the CLI's plain output changes with its
-          # environment (it already switches to JSON when it detects an AI agent).
+          # environment (it already switches to JSON when it detects an AI agent). The URL is at
+          # `.url` in CI and under `.deployment` in agent mode, so read either.
           deployment_output="$(
             npx --yes vercel@53.1.1 deploy \
               --prod \
@@ -62,7 +63,7 @@ jobs:
               --token "$VERCEL_TOKEN"
           )"
           printf '%s\n' "$deployment_output"
-          deployment_url="$(printf '%s\n' "$deployment_output" | jq --exit-status --raw-output '.deployment.url')" || {
+          deployment_url="$(printf '%s\n' "$deployment_output" | jq --exit-status --raw-output '.url // .deployment.url')" || {
             echo "Could not read the deployment URL from the Vercel output." >&2
             exit 1
           }

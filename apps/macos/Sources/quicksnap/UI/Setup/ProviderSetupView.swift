@@ -47,7 +47,19 @@ final class ProviderSetupModel: ObservableObject {
         self.selection = selection
     }
 
-    func options(_ agents: [ACPAgent]) -> (builtIn: [AIProvider], registry: [AIProvider]) {
+    /// Hand-ranked by how widely used each agent is; the registry itself has no popularity data.
+    /// Anything not listed follows alphabetically.
+    static let popularity: [String] = [
+        "claude", "codex", "gemini", "github-copilot-cli", "cursor", "opencode", "cline", "amp-acp",
+        "goose", "kilo", "qwen-code", "junie", "kiro", "auggie", "factory-droid", "mistral-vibe",
+        "devin", "grok-build", "antigravity-acp", "kimi-code", "qoder", "codebuddy-code", "poolside",
+    ]
+
+    /// Registry entries that are the same product as a built-in CLI (same account, same agent).
+    static let twins: Set<String> = ["claude-acp", "codex-acp"]
+
+    /// Every provider in one list: by popularity, or by match quality then popularity while searching.
+    func options(_ agents: [ACPAgent]) -> [AIProvider] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         /// Lower is better; nil = no match. Names beat ids beat descriptions, which only count from 3 letters.
         func score(name: String, id: String, other: [String]) -> Int? {
@@ -59,16 +71,20 @@ final class ProviderSetupModel: ObservableObject {
             if q.count >= 3, other.contains(where: { $0.lowercased().contains(q) }) { return 3 }
             return nil
         }
-        func ranked<T>(_ items: [T], _ key: (T) -> Int?, _ make: (T) -> AIProvider) -> [AIProvider] {
-            items.compactMap { i in key(i).map { (i, $0) } }
-                .enumerated().sorted { ($0.element.1, $0.offset) < ($1.element.1, $1.offset) }
-                .map { make($0.element.0) }
+        let all: [(AIProvider, Int?)] = AIProvider.builtIn.map { p in
+            (p, score(name: p.name, id: p.binaryName, other: [Self.builtInDescription(p), p == .claude ? "anthropic" : "openai"]))
+        } + agents.filter { !Self.twins.contains($0.id) }.map { a in
+            (.acp(a.id), score(name: a.name, id: a.id, other: [a.description] + (a.authors ?? [])))
         }
-        let builtIn = ranked(AIProvider.builtIn, {
-            score(name: $0.name, id: $0.binaryName, other: [Self.builtInDescription($0), $0 == .claude ? "anthropic" : "openai"])
-        }, { $0 })
-        let registry = ranked(agents, { a in score(name: a.name, id: a.id, other: [a.description] + (a.authors ?? [])) }, { .acp($0.id) })
-        return (builtIn, registry)
+        func rank(_ p: AIProvider) -> Int {
+            let key = p.isACP ? p.iconID : p.rawValue
+            return Self.popularity.firstIndex(of: key) ?? Self.popularity.count
+        }
+        return all.compactMap { p, s in s.map { (p, $0) } }
+            .sorted { a, b in
+                (a.1, rank(a.0), a.0.name.lowercased()) < (b.1, rank(b.0), b.0.name.lowercased())
+            }
+            .map(\.0)
     }
 
     static func builtInDescription(_ p: AIProvider) -> String {
@@ -238,8 +254,7 @@ private struct ProviderChooser: View {
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        let options = model.options(registry.agents)
-        let flat = options.builtIn + options.registry
+        let flat = model.options(registry.agents)
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 14) {
@@ -262,15 +277,7 @@ private struct ProviderChooser: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2, pinnedViews: []) {
-                        if !options.builtIn.isEmpty {
-                            sectionHeader("Your CLIs", detail: nil)
-                            ForEach(options.builtIn) { row($0) }
-                        }
-                        if !options.registry.isEmpty {
-                            sectionHeader("ACP Registry", detail: "\(options.registry.count) agents")
-                                .padding(.top, options.builtIn.isEmpty ? 0 : 10)
-                            ForEach(options.registry) { row($0) }
-                        }
+                        ForEach(flat) { row($0) }
                         if flat.isEmpty {
                             VStack(spacing: 6) {
                                 Image(systemName: "magnifyingglass").font(.title).foregroundStyle(.tertiary)
@@ -328,8 +335,7 @@ private struct ProviderChooser: View {
         .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(.primary.opacity(0.08)))
         .onChange(of: model.query) { _, _ in
-            let o = model.options(registry.agents)
-            if !model.query.isEmpty { model.selection = (o.builtIn + o.registry).first }
+            if !model.query.isEmpty { model.selection = model.options(registry.agents).first }
         }
     }
 
@@ -337,17 +343,6 @@ private struct ProviderChooser: View {
         guard !flat.isEmpty else { return }
         let i = model.selection.flatMap { flat.firstIndex(of: $0) } ?? (delta > 0 ? -1 : flat.count)
         model.selection = flat[min(max(i + delta, 0), flat.count - 1)]
-    }
-
-    private func sectionHeader(_ title: String, detail: String?) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
-            if let detail { Text(detail).font(.caption).foregroundStyle(.tertiary) }
-            Spacer()
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, 4)
-        .padding(.bottom, 4)
     }
 
     private func row(_ p: AIProvider) -> some View {

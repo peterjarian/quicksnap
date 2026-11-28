@@ -5,6 +5,10 @@ import AppKit
 /// Nothing is written to the captures folder or the clipboard.
 @MainActor
 enum Demo {
+    /// Demo windows open behind everything and never activate the app, so screenshots
+    /// can be taken while someone keeps working.
+    static let inBackground = request != nil
+
     static var request: (out: URL, image: URL)? {
         let a = CommandLine.arguments
         guard a.count >= 4, a[1] == "--demo" else { return nil }

@@ -287,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// ⌘-Tab, app menu) so the window doesn't get lost behind other apps. It goes back to
     /// menu-bar-only when they close.
     private func updateActivationPolicy(closing: NSWindow? = nil) {
+        guard !Demo.inBackground else { return }
         let open = windows.values.contains { $0 !== closing && $0.isVisible && $0.title != "Crop" }
         let policy: NSApplication.ActivationPolicy = open ? .regular : .accessory
         if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
@@ -295,6 +296,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A menu-bar-only app isn't reliably activated by the cooperative `NSApp.activate()`,
     /// which leaves its windows behind whatever app is frontmost.
     private func bringToFront(_ w: NSWindow) {
+        if Demo.inBackground {
+            // `--demo`: don't steal focus or cover the user's windows.
+            w.order(.below, relativeTo: 0)
+            return
+        }
         if windows.values.contains(w), w.title != "Crop" { NSApp.setActivationPolicy(.regular) }
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)

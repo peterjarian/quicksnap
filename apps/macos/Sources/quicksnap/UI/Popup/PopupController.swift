@@ -96,7 +96,13 @@ final class PopupController: NSObject, NSWindowDelegate {
         let final = panel.frame.origin
         panel.setFrameOrigin(NSPoint(x: final.x, y: final.y + 8))
         panel.alphaValue = 0
-        panel.orderFrontRegardless()
+        if Demo.inBackground {
+            // `--demo`: stay behind the user's windows; screencapture -l still sees it.
+            panel.level = .normal
+            panel.order(.below, relativeTo: 0)
+        } else {
+            panel.orderFrontRegardless()
+        }
         NSAnimationContext.runAnimationGroup {
             $0.duration = Timing.fadeIn
             $0.timingFunction = CAMediaTimingFunction(name: .easeOut)

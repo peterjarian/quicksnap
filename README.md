@@ -12,14 +12,15 @@ AI edits run through the `claude` (Claude Code) or `codex` CLI you're already si
 
 - macOS 15 or later
 - Swift 6 toolchain (Xcode or Command Line Tools)
+- For the website: Node 20+ and pnpm
 - Optional, for AI edits: [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) or [Codex](https://github.com/openai/codex)
 
 ## Build
 
 ```sh
-scripts/build.sh            # builds build.noindex/QuickSnap.app
-scripts/build.sh --install  # copies it to /Applications
-scripts/build.sh --install --run
+apps/macos/scripts/build.sh            # builds apps/macos/build.noindex/QuickSnap.app
+apps/macos/scripts/build.sh --install  # copies it to /Applications
+apps/macos/scripts/build.sh --install --run   # same as `pnpm mac:install`
 ```
 
 On first launch QuickSnap asks for **Input Monitoring** (to notice the shortcut) and **Screen Recording**.
@@ -31,17 +32,26 @@ quicksnap --edit in.png "blur the emails" out.png [claude|codex] [model]
 quicksnap --mcp <session-dir>   # the MCP server the CLIs start for an edit
 ```
 
+## Website
+
+```sh
+pnpm install
+pnpm dev     # marketing site on localhost:4321
+pnpm build   # static output in apps/marketing/dist
+```
+
 ## Project layout
 
 ```
-Sources/quicksnap/
-  App/        entry point, app delegate, settings model, permissions, UI demo mode
-  Capture/    hotkey monitor, ScreenCaptureKit capture, capture session state
-  Editing/    image and video edit operations
-  AI/         claude/codex CLI integration and the MCP server it talks to
-  UI/         popup, crop editor, settings window, shared components
-Resources/    Info.plist and app icon
-scripts/      build script
+apps/
+  macos/        the app (Swift package): Sources/, Resources/, scripts/build.sh
+    Sources/quicksnap/
+      App/      entry point, app delegate, settings model, permissions, UI demo mode
+      Capture/  hotkey monitor, ScreenCaptureKit capture, capture session state
+      Editing/  image and video edit operations
+      AI/       claude/codex CLI integration and the MCP server it talks to
+      UI/       popup, crop editor, settings window, shared components
+  marketing/    the website (Astro, static)
 ```
 
 ## License

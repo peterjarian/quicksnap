@@ -48,7 +48,7 @@ pnpm build   # static output in apps/marketing/dist
 apps/
   macos/        the app (Swift package): Sources/, Resources/, scripts/build.sh
     Sources/quicksnap/
-      App/      entry point, app delegate, settings model, permissions, UI demo mode
+      App/      entry point, app delegate, settings model, permissions
       Capture/  hotkey monitor, ScreenCaptureKit capture, capture session state
       Editing/  image and video edit operations
       AI/       claude/codex CLIs, ACP registry + client, and the MCP server they talk to

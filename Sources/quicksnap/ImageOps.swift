@@ -22,11 +22,6 @@ struct EditOp: Codable, Equatable {
     }
 }
 
-struct EditPlan: Codable {
-    var message: String
-    var ops: [EditOp]
-}
-
 enum ImageOps {
     static let regionTypes: Set<String> = ["blur", "redact", "highlight"]
     private static let ciContext = CIContext(options: [.cacheIntermediates: false])
@@ -107,7 +102,7 @@ enum ImageOps {
         return ctx.makeImage() ?? image
     }
 
-    private static func scale(_ image: CGImage, factor: Double) -> CGImage {
+    static func scale(_ image: CGImage, factor: Double) -> CGImage {
         let f = min(max(factor, 0.05), 4)
         guard abs(f - 1) > 0.001 else { return image }
         let w = max(1, Int(Double(image.width) * f)), h = max(1, Int(Double(image.height) * f))
@@ -115,6 +110,85 @@ enum ImageOps {
         ctx.interpolationQuality = .high
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         return ctx.makeImage() ?? image
+    }
+
+    // MARK: Annotations (pixel coordinates, top-left origin)
+
+    static func color(named name: String?) -> NSColor {
+        switch name?.lowercased() {
+        case "yellow": return .systemYellow
+        case "green": return .systemGreen
+        case "blue": return .systemBlue
+        case "white": return .white
+        case "black": return .black
+        case "orange": return .systemOrange
+        case "purple": return .systemPurple
+        default: return .systemRed
+        }
+    }
+
+    /// Draws into a copy of `image` with a top-left-origin, y-down context.
+    private static func annotate(_ image: CGImage, _ draw: (CGContext, CGFloat) -> Void) -> CGImage {
+        let W = image.width, H = image.height
+        guard let ctx = makeContext(width: W, height: H) else { return image }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: W, height: H))
+        ctx.translateBy(x: 0, y: CGFloat(H))
+        ctx.scaleBy(x: 1, y: -1)
+        draw(ctx, max(4, CGFloat(max(W, H)) / 400))
+        return ctx.makeImage() ?? image
+    }
+
+    static func arrow(on image: CGImage, from a: CGPoint, to b: CGPoint, color: NSColor) -> CGImage {
+        annotate(image) { ctx, line in
+            let angle = atan2(b.y - a.y, b.x - a.x)
+            let head = line * 4.5
+            let shaftEnd = CGPoint(x: b.x - cos(angle) * head * 0.8, y: b.y - sin(angle) * head * 0.8)
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setFillColor(color.cgColor)
+            ctx.setLineWidth(line)
+            ctx.setLineCap(.round)
+            ctx.setShadow(offset: .zero, blur: line, color: NSColor.black.withAlphaComponent(0.35).cgColor)
+            ctx.move(to: a)
+            ctx.addLine(to: shaftEnd)
+            ctx.strokePath()
+            ctx.move(to: b)
+            ctx.addLine(to: CGPoint(x: b.x - cos(angle - .pi / 7) * head, y: b.y - sin(angle - .pi / 7) * head))
+            ctx.addLine(to: CGPoint(x: b.x - cos(angle + .pi / 7) * head, y: b.y - sin(angle + .pi / 7) * head))
+            ctx.closePath()
+            ctx.fillPath()
+        }
+    }
+
+    /// A rounded label in `color` with white bold text, top-left corner at `origin`.
+    static func label(on image: CGImage, text: String, at origin: CGPoint, fontSize: CGFloat, color: NSColor) -> CGImage {
+        annotate(image) { ctx, _ in
+            let font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+            let attr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
+            let size = attr.size()
+            let pad = fontSize * 0.45
+            let box = CGRect(x: origin.x, y: origin.y, width: size.width + pad * 2, height: size.height + pad)
+            ctx.setShadow(offset: .zero, blur: fontSize * 0.3, color: NSColor.black.withAlphaComponent(0.3).cgColor)
+            ctx.setFillColor(color.cgColor)
+            ctx.addPath(CGPath(roundedRect: box, cornerWidth: fontSize * 0.4, cornerHeight: fontSize * 0.4, transform: nil))
+            ctx.fillPath()
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            let gc = NSGraphicsContext(cgContext: ctx, flipped: true)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = gc
+            attr.draw(at: CGPoint(x: box.minX + pad, y: box.minY + pad / 2))
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
+    static func resized(_ image: CGImage, longEdge: Double) -> CGImage {
+        let edge = Double(max(image.width, image.height))
+        return edge > longEdge ? scale(image, factor: longEdge / edge) : image
+    }
+
+    static func crop(_ image: CGImage, to r: CGRect) -> CGImage {
+        let rect = r.integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard rect.width >= 2, rect.height >= 2 else { return image }
+        return image.cropping(to: rect) ?? image
     }
 
     // MARK: Encoding
@@ -125,12 +199,5 @@ enum ImageOps {
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return data as Data
-    }
-
-    /// Downscaled JPEG for sending to a model (long edge <= 1568px).
-    static func jpegForModel(_ image: CGImage) -> Data? {
-        let longEdge = Double(max(image.width, image.height))
-        let small = longEdge > 1568 ? scale(image, factor: 1568 / longEdge) : image
-        return encode(small, as: .jpeg, quality: 0.85)
     }
 }

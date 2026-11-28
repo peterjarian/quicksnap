@@ -25,6 +25,9 @@ final class HotkeyMonitor {
     @discardableResult
     func start() -> Bool {
         if tap != nil { return true }
+        // Creating a tap without access makes macOS show its "Keystroke Receiving" alert,
+        // so only try once access is actually granted.
+        guard CGPreflightListenEventAccess() else { return false }
         let mask = CGEventMask(1 << CGEventType.flagsChanged.rawValue)
         let callback: CGEventTapCallBack = { _, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }

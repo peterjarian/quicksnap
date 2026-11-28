@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class CaptureSession: ObservableObject {
     enum Phase: Equatable {
-        /// Screenshot taken; the shortcut is still held and may turn into a recording.
+        /// The shortcut is still held and may turn into a recording.
         case holding(since: Date)
         case recording(since: Date)
         case finishingRecording
@@ -27,26 +27,62 @@ final class CaptureSession: ObservableObject {
     @Published private(set) var busy = false
     @Published var message: String?
     @Published var errorMessage: String?
+    /// The error behind `errorMessage`, so the popup can offer the right fix.
+    @Published private(set) var lastError: Error?
     @Published private(set) var copied = false
+    /// Set after an AI edit finishes (success or not), so the popup lingers a little longer.
+    @Published private(set) var editCount = 0
 
     private var history: [Content] = []
     private(set) var fileURL: URL
     private(set) var previewCG: CGImage?
     private var videoDuration: Double = 0
+    private var lastInstruction = ""
+    var lastInstructionText: String { lastInstruction }
+    /// Demo sessions (for screenshots) never write files or touch the clipboard.
+    private var persists = true
     private let settings = Settings.shared
 
+    /// Bumped whenever the content is replaced, so views (like the video player) reload.
+    @Published private(set) var contentVersion = 0
+
+    var videoURL: URL? { if case .video(let u) = content { return u } else { return nil } }
     var isVideo: Bool { if case .video = content { return true } else { return false } }
     var canUndo: Bool { !history.isEmpty && !busy }
 
-    init(image: CGImage, holding: Date?) {
-        phase = holding.map { .holding(since: $0) } ?? .ready
+    init(image: CGImage, persist: Bool = true) {
+        phase = .ready
+        persists = persist
         fileURL = Self.newFileURL(kind: "Screenshot", ext: "png")
+        // Show the preview right away; encoding and saving follow.
+        preview = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        previewCG = image
+        content = .image(image)
         Task { await self.set(.image(image), recordHistory: false) }
+    }
+
+    init(holdingSince since: Date) {
+        phase = .holding(since: since)
+        fileURL = Self.newFileURL(kind: "Recording", ext: "mp4")
+    }
+
+    /// For `--demo`: shows an existing video without copying it anywhere.
+    init(demoVideo url: URL) {
+        phase = .ready
+        persists = false
+        fileURL = url
+        Task { await self.set(.video(url), recordHistory: false) }
     }
 
     init(recordingTo url: URL) {
         phase = .recording(since: Date())
         fileURL = url
+    }
+
+    /// Turns a holding session into a recording one.
+    func beginRecording(to url: URL) {
+        fileURL = url
+        phase = .recording(since: Date())
     }
 
     static func newFileURL(kind: String, ext: String) -> URL {
@@ -65,19 +101,37 @@ final class CaptureSession: ObservableObject {
 
     func fail(_ error: Error) {
         errorMessage = error.localizedDescription
+        lastError = error
         phase = .failed
+    }
+
+    func dismissError() {
+        errorMessage = nil
+        lastError = nil
+    }
+
+    /// For `--demo` screenshots.
+    func setDemoState(prompt: String = "", busy: Bool = false, message: String? = nil, error: Error? = nil, edited: Bool = false) {
+        self.prompt = prompt
+        self.busy = busy
+        self.message = message
+        self.errorMessage = error?.localizedDescription
+        self.lastError = error
+        if edited { history.append(content!) }
     }
 
     /// Replaces the content, writes it to disk and copies it to the clipboard.
     private func set(_ new: Content, recordHistory: Bool) async {
         if recordHistory, let content { history.append(content) }
         content = new
+        contentVersion += 1
         copied = false
         switch new {
         case .image(let img):
             previewCG = img
             preview = NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
             info = "\(img.width)×\(img.height)"
+            guard persists else { copied = true; return }
             let url = fileURL
             let data = await Task.detached(priority: .userInitiated) { ImageOps.encode(img, as: .png) }.value
             guard let data, content.map(isSame(img)) == true else { return }
@@ -87,6 +141,7 @@ final class CaptureSession: ObservableObject {
             if src != fileURL {
                 try? FileManager.default.removeItem(at: fileURL)
                 try? FileManager.default.copyItem(at: src, to: fileURL)
+                content = .video(fileURL) // `src` may be a temporary file
             }
             if let i = try? await VideoOps.info(fileURL) {
                 videoDuration = i.duration
@@ -94,7 +149,7 @@ final class CaptureSession: ObservableObject {
             }
             previewCG = await VideoOps.frame(fileURL, at: 0)
             preview = previewCG.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
-            copyFile()
+            if persists { copyFile() } else { copied = true }
         }
     }
 
@@ -140,7 +195,7 @@ final class CaptureSession: ObservableObject {
             await set(.image(out), recordHistory: true)
         case .video(let url):
             let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent("Quicksnap/\(UUID().uuidString).mp4")
+                .appendingPathComponent("quicksnap/\(UUID().uuidString).mp4")
             try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             // Keep the pre-edit version around for undo.
             let backup = dest.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).mp4")
@@ -159,43 +214,74 @@ final class CaptureSession: ObservableObject {
     func submitPrompt() {
         let instruction = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instruction.isEmpty, !busy, content != nil else { return }
-        let provider = settings.providerLabel
-        run(label: "Asking \(provider)…") {
-            let media = try await self.mediaForModel()
-            let plan = try await AIEditor.plan(instruction: instruction, media: media, settings: self.settings)
-            if !plan.ops.isEmpty { try await self.apply(plan.ops) }
+        lastInstruction = instruction
+        let s = settings
+        let (provider, model, path) = (s.provider, s.model, s.path)
+        run(label: "Editing…") {
+            let input = try await self.currentFile()
+            let result = try await AIEditor.edit(instruction: instruction, input: input,
+                                                 provider: provider, model: model, pathOverride: path)
+            if let output = result.output { try await self.adopt(output) }
+            result.cleanUp()
+            if !self.isVideo { try? FileManager.default.removeItem(at: input) }
             self.prompt = ""
-            return plan.message.isEmpty ? "Done." : plan.message
+            return result.message
         }
+    }
+
+    func retry() {
+        guard !lastInstruction.isEmpty else { return }
+        prompt = lastInstruction
+        submitPrompt()
     }
 
     private func run(label: String, _ work: @escaping () async throws -> String) {
         busy = true
-        errorMessage = nil
+        dismissError()
         message = label
         Task {
             do { message = try await work() } catch {
                 message = nil
                 errorMessage = error.localizedDescription
+                lastError = error
             }
             busy = false
+            editCount += 1
         }
     }
 
-    private func mediaForModel() async throws -> AIEditor.Media {
+    /// The current content as a file the AI edit can read.
+    private func currentFile() async throws -> URL {
         switch content {
         case .image(let img):
-            guard let jpeg = ImageOps.jpegForModel(img) else { throw AIEditor.AIError.failed("Couldn't encode the image.") }
-            return .init(jpegs: [jpeg], description: "Screenshot, \(img.width)x\(img.height) px.", isVideo: false)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap/\(UUID().uuidString).png")
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard let data = await Task.detached(priority: .userInitiated, operation: { ImageOps.encode(img, as: .png) }).value else {
+                throw AIEditor.AIError.failed("Couldn't encode the image.")
+            }
+            try data.write(to: url)
+            return url
         case .video(let url):
-            let frames = await VideoOps.sampleFrames(url, duration: videoDuration)
-            let jpegs = frames.compactMap { ImageOps.jpegForModel($0.1) }
-            let times = frames.map { String(format: "%.1fs", $0.0) }.joined(separator: ", ")
-            return .init(jpegs: jpegs,
-                         description: "Screen recording, \(info). \(frames.count) frames attached, in order, at \(times).",
-                         isVideo: true)
+            return url
         case nil:
             throw AIEditor.AIError.failed("Nothing to edit yet.")
         }
     }
+
+    /// Takes the AI's edited file as the new content (the old one stays in undo history).
+    private func adopt(_ output: URL) async throws {
+        switch content {
+        case .image:
+            guard let src = CGImageSourceCreateWithURL(output as CFURL, nil),
+                  let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw AIEditor.AIError.failed("Couldn't read the edited image.") }
+            await set(.image(img), recordHistory: true)
+        case .video(let url):
+            let backup = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap/\(UUID().uuidString).mp4")
+            try FileManager.default.copyItem(at: url, to: backup)
+            history.append(.video(backup))
+            await set(.video(output), recordHistory: false)
+        case nil: break
+        }
+    }
+
 }

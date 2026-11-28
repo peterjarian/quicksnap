@@ -3,13 +3,17 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Quicksnap</string>
+    <string>QuickSnap</string>
     <key>CFBundleDisplayName</key>
-    <string>Quicksnap</string>
+    <string>QuickSnap</string>
     <key>CFBundleIdentifier</key>
     <string>dev.quicksnap.app</string>
     <key>CFBundleExecutable</key>
-    <string>Quicksnap</string>
+    <string>quicksnap</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -23,6 +27,6 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Quicksnap captures your screen when you press the shortcut.</string>
+    <string>QuickSnap captures your screen when you press the shortcut.</string>
 </dict>
 </plist>

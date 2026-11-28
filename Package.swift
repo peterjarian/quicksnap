@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "Quicksnap",
+    name: "quicksnap",
     platforms: [.macOS(.v15)],
     targets: [
         .executableTarget(
-            name: "Quicksnap",
-            path: "Sources/Quicksnap",
+            name: "quicksnap",
+            path: "Sources/quicksnap",
             swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]

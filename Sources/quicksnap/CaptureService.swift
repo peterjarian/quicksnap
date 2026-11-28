@@ -3,7 +3,7 @@ import AVFoundation
 import ScreenCaptureKit
 
 /// Full-screen screenshots and screen recordings of the display under the mouse,
-/// excluding Quicksnap's own windows.
+/// excluding QuickSnap's own windows.
 @MainActor
 final class CaptureService: NSObject {
     struct Target {

@@ -323,7 +323,8 @@ final class MCPServer {
         let ext = isVideo ? "mp4" : "png"
         let input = work.appendingPathComponent("in.\(ext)")
         if let video {
-            do { try fm.linkItem(at: video, to: input) } catch { try fm.copyItem(at: video, to: input) }
+            // A private copy, never a link: ffmpeg may be told to write over it. On APFS this is a cheap clone.
+            try fm.copyItem(at: video, to: input)
         } else {
             guard let image, let data = ImageOps.encode(image, as: .png) else { throw ToolError(message: "Couldn't write the image.") }
             try data.write(to: input)
@@ -351,11 +352,17 @@ final class MCPServer {
     /// A view-coordinate box (plus padding) as a full-resolution box with even numbers (needed for yuv420p).
     private func box(_ r: CGRect, pad: Double) throws -> (x: Int, y: Int, w: Int, h: Int) {
         let k = 1 / viewScale, size = try fullSize()
-        let W = Int(size.width), H = Int(size.height)
+        // Clamp in floating point first, so huge numbers can't overflow Int.
+        let f = CGRect(x: (r.minX - pad) * k, y: (r.minY - pad) * k, width: (r.width + 2 * pad) * k, height: (r.height + 2 * pad) * k)
+            .intersection(CGRect(origin: .zero, size: size))
+        guard !f.isNull, f.width > 0, f.height > 0 else { throw ToolError(message: "That area is outside the \(isVideo ? "frame" : "image").") }
         // Round outward (start down, end up, both to even) so nothing asked for is left uncovered.
-        let x0 = max(0, Int(floor((r.minX - pad) * k))) & ~1, y0 = max(0, Int(floor((r.minY - pad) * k))) & ~1
-        let x1 = min(W, (Int(ceil((r.maxX + pad) * k)) + 1) & ~1), y1 = min(H, (Int(ceil((r.maxY + pad) * k)) + 1) & ~1)
-        guard x1 - x0 >= 2, y1 - y0 >= 2 else { throw ToolError(message: "That area is outside the \(isVideo ? "frame" : "image").") }
+        func span(_ lo: Double, _ hi: Double, _ limit: Int) -> (Int, Int) {
+            var a = Int(floor(lo)) & ~1, b = min(limit, (Int(ceil(hi)) + 1) & ~1)
+            if b - a < 2 { a = max(0, b - 2); b = min(limit, a + 2) } // one pixel at an odd edge: grow inward
+            return (a, b)
+        }
+        let (x0, x1) = span(f.minX, f.maxX, Int(size.width)), (y0, y1) = span(f.minY, f.maxY, Int(size.height))
         return (x0, y0, x1 - x0, y1 - y0)
     }
 
@@ -417,7 +424,7 @@ final class MCPServer {
     /// Writes output.png (atomically), or removes it when there are no edits.
     private func publish(_ img: CGImage, edited: Bool) throws {
         let out = dir.appendingPathComponent("output.png")
-        guard edited else { try? FileManager.default.removeItem(at: out); return }
+        guard edited else { try removeIfPresent(out); return }
         guard let data = ImageOps.encode(img, as: .png) else { throw ToolError(message: "Couldn't save the image.") }
         try data.write(to: out, options: .atomic)
     }
@@ -495,11 +502,16 @@ final class MCPServer {
         return out
     }
 
+    private func removeIfPresent(_ url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        try FileManager.default.removeItem(at: url)
+    }
+
     /// Makes output.mp4 a copy of `current` (or removes it when there are no edits), replacing it in one step.
     private func publishVideo(_ current: URL, edited: Bool) throws {
         let fm = FileManager.default
         let out = dir.appendingPathComponent("output.mp4")
-        guard edited else { try? fm.removeItem(at: out); return }
+        guard edited else { try removeIfPresent(out); return }
         let staged = dir.appendingPathComponent("output.staged.mp4")
         try? fm.removeItem(at: staged)
         try fm.copyItem(at: current, to: staged)

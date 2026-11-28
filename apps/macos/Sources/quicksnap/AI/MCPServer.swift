@@ -281,17 +281,19 @@ final class MCPServer {
     private func undo() throws -> [[String: Any]] {
         textBoxes = [:]
         if isVideo {
-            guard let prev = videoHistory.popLast() else { throw ToolError(message: "Nothing to undo.") }
+            guard let prev = videoHistory.last else { throw ToolError(message: "Nothing to undo.") }
+            try publishVideo(prev, edited: videoHistory.count > 1)
+            videoHistory.removeLast()
             video = prev
             videoMeta = nil
-            try saveVideo()
             var out = [text("Undone. The video is now \(try sizeLine()), \(String(format: "%.1f", try videoInfo().duration))s. First frame:")]
             if let f = frame(at: 0) { out.append(jpeg(ImageOps.resized(f, longEdge: Self.viewEdge))) }
             return out
         }
-        guard let prev = imageHistory.popLast() else { throw ToolError(message: "Nothing to undo.") }
+        guard let prev = imageHistory.last else { throw ToolError(message: "Nothing to undo.") }
+        try publish(prev, edited: imageHistory.count > 1)
+        imageHistory.removeLast()
         image = prev
-        try save()
         return [text("Undone. The image is now \(try sizeLine())."), jpeg(ImageOps.resized(prev, longEdge: Self.viewEdge))]
     }
 
@@ -312,45 +314,49 @@ final class MCPServer {
             throw ToolError(message: "ffmpeg isn't available, so nothing can be edited. Tell the user QuickSnap couldn't find ffmpeg.")
         }
         editCount += 1
-        // Edited images live in memory; write the current one out for ffmpeg (removed afterwards).
-        let tempInput = !isVideo && !imageHistory.isEmpty ? "edit-\(editCount)-in.png" : nil
-        let input = video?.lastPathComponent ?? tempInput ?? "input.png"
-        let output = "edit-\(editCount).\(isVideo ? "mp4" : "png")"
-        let argv = try FFmpeg.editArguments(input: input, output: output, filter: filter, args: args,
-                                            videoCodec: isVideo ? videoCodec : nil)
-        if let tempInput {
+        let fm = FileManager.default
+        // Each run gets its own folder holding only its input, so whatever ffmpeg is told to write
+        // (extra outputs included) can't touch the session's history or outputs.
+        let work = dir.appendingPathComponent("run-\(editCount)", isDirectory: true)
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: work) }
+        let ext = isVideo ? "mp4" : "png"
+        let input = work.appendingPathComponent("in.\(ext)")
+        if let video {
+            do { try fm.linkItem(at: video, to: input) } catch { try fm.copyItem(at: video, to: input) }
+        } else {
             guard let image, let data = ImageOps.encode(image, as: .png) else { throw ToolError(message: "Couldn't write the image.") }
-            try data.write(to: dir.appendingPathComponent(tempInput))
+            try data.write(to: input)
         }
-        defer { if let tempInput { try? FileManager.default.removeItem(at: dir.appendingPathComponent(tempInput)) } }
-        let r = try FFmpeg.run(ffmpeg, argv, cwd: dir, timeout: isVideo ? 120 : 30)
-        let dest = dir.appendingPathComponent(output)
-        if r.timedOut {
-            try? FileManager.default.removeItem(at: dest)
-            throw ToolError(message: "That took too long and was stopped. Try something simpler.")
-        }
-        guard r.status == 0, (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) ?? 0 > 0 else {
-            try? FileManager.default.removeItem(at: dest)
+        let argv = try FFmpeg.editArguments(input: input.lastPathComponent, output: "out.\(ext)", filter: filter, args: args,
+                                            videoCodec: isVideo ? videoCodec : nil)
+        let r = try FFmpeg.run(ffmpeg, argv, cwd: work, timeout: isVideo ? 120 : 30)
+        let out = work.appendingPathComponent("out.\(ext)")
+        if r.timedOut { throw ToolError(message: "That took too long and was stopped. Try something simpler.") }
+        guard r.status == 0, (try? out.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) ?? 0 > 0 else {
             let tail = FFmpeg.tail(r.stderr)
             throw ToolError(message: "ffmpeg failed:\n" + (tail.isEmpty ? "no output file" : tail))
         }
         if !isVideo {
-            guard let src = CGImageSourceCreateWithURL(dest as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            guard let src = CGImageSourceCreateWithURL(out as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
                 throw ToolError(message: "ffmpeg's output isn't a readable image.")
             }
-            try? FileManager.default.removeItem(at: dest) // the image lives in memory now
             return try commit(img, what)
         }
+        let dest = dir.appendingPathComponent("edit-\(editCount).mp4")
+        try fm.moveItem(at: out, to: dest)
         return try commitVideo(dest, what, previewTime: previewTime)
     }
 
     /// A view-coordinate box (plus padding) as a full-resolution box with even numbers (needed for yuv420p).
     private func box(_ r: CGRect, pad: Double) throws -> (x: Int, y: Int, w: Int, h: Int) {
-        let k = 1 / viewScale
-        let f = CGRect(x: r.minX * k, y: r.minY * k, width: r.width * k, height: r.height * k)
-            .insetBy(dx: -pad * k, dy: -pad * k).intersection(CGRect(origin: .zero, size: try fullSize())).integral
-        guard f.width >= 2, f.height >= 2 else { throw ToolError(message: "That area is outside the \(isVideo ? "frame" : "image").") }
-        return (Int(f.minX) & ~1, Int(f.minY) & ~1, max(2, Int(f.width) & ~1), max(2, Int(f.height) & ~1))
+        let k = 1 / viewScale, size = try fullSize()
+        let W = Int(size.width), H = Int(size.height)
+        // Round outward (start down, end up, both to even) so nothing asked for is left uncovered.
+        let x0 = max(0, Int(floor((r.minX - pad) * k))) & ~1, y0 = max(0, Int(floor((r.minY - pad) * k))) & ~1
+        let x1 = min(W, (Int(ceil((r.maxX + pad) * k)) + 1) & ~1), y1 = min(H, (Int(ceil((r.maxY + pad) * k)) + 1) & ~1)
+        guard x1 - x0 >= 2, y1 - y0 >= 2 else { throw ToolError(message: "That area is outside the \(isVideo ? "frame" : "image").") }
+        return (x0, y0, x1 - x0, y1 - y0)
     }
 
     /// blur / redact / highlight: builds the ffmpeg filter so the model never has to.
@@ -400,21 +406,20 @@ final class MCPServer {
 
     /// Records an edit, saves it, and shows the model the result.
     private func commit(_ new: CGImage, _ what: String) throws -> [[String: Any]] {
+        try publish(new, edited: true)
         if let image { imageHistory.append(image) }
         image = new
         textBoxes = [:]
-        try save()
         return [text("\(what) The image is now \(try sizeLine()). Here's the result; check it."),
                 jpeg(ImageOps.resized(new, longEdge: Self.viewEdge))]
     }
 
-    private func save() throws {
+    /// Writes output.png (atomically), or removes it when there are no edits.
+    private func publish(_ img: CGImage, edited: Bool) throws {
         let out = dir.appendingPathComponent("output.png")
-        if imageHistory.isEmpty {
-            try? FileManager.default.removeItem(at: out)
-        } else if let image, let data = ImageOps.encode(image, as: .png) {
-            try data.write(to: out)
-        }
+        guard edited else { try? FileManager.default.removeItem(at: out); return }
+        guard let data = ImageOps.encode(img, as: .png) else { throw ToolError(message: "Couldn't save the image.") }
+        try data.write(to: out, options: .atomic)
     }
 
     private func callImage(_ name: String, _ a: [String: Any]) throws -> [[String: Any]] {
@@ -477,19 +482,32 @@ final class MCPServer {
             videoMeta = previousMeta
             throw ToolError(message: "The result isn't a readable video: \(error.localizedDescription)")
         }
+        do { try publishVideo(dest, edited: true) } catch {
+            video = previous
+            videoMeta = previousMeta
+            throw error
+        }
         if let previous { videoHistory.append(previous) }
         textBoxes = [:]
-        try saveVideo()
         let t = min(max(previewTime, 0), max(info.duration - 0.05, 0))
         var out = [text(String(format: "%@ The video is now %@, %.1fs. Frame at %.1fs:", what, try sizeLine(), info.duration, t))]
         if let f = frame(at: t) { out.append(jpeg(ImageOps.resized(f, longEdge: Self.viewEdge))) }
         return out
     }
 
-    private func saveVideo() throws {
+    /// Makes output.mp4 a copy of `current` (or removes it when there are no edits), replacing it in one step.
+    private func publishVideo(_ current: URL, edited: Bool) throws {
+        let fm = FileManager.default
         let out = dir.appendingPathComponent("output.mp4")
-        try? FileManager.default.removeItem(at: out)
-        if !videoHistory.isEmpty, let video { try FileManager.default.copyItem(at: video, to: out) }
+        guard edited else { try? fm.removeItem(at: out); return }
+        let staged = dir.appendingPathComponent("output.staged.mp4")
+        try? fm.removeItem(at: staged)
+        try fm.copyItem(at: current, to: staged)
+        if fm.fileExists(atPath: out.path) {
+            _ = try fm.replaceItemAt(out, withItemAt: staged)
+        } else {
+            try fm.moveItem(at: staged, to: out)
+        }
     }
 
     private func callVideo(_ name: String, _ a: [String: Any]) throws -> [[String: Any]] {

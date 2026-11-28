@@ -7,8 +7,8 @@ import Vision
 /// latest result to `output.png` / `output.mp4`, and the closing message to `result.json`.
 ///
 /// The model works in "view" coordinates: pixels of the image as it sees it (the long edge
-/// scaled to at most `viewEdge`). QuickSnap's own tools map them to full resolution; the
-/// `ffmpeg` tool works in full-resolution pixels, so boxes are reported in both.
+/// scaled to at most `viewEdge`). QuickSnap's own tools map them to full resolution, so the
+/// model only meets real pixels in the raw `ffmpeg` tool.
 final class MCPServer {
     static let viewEdge = 1280.0
 
@@ -121,16 +121,11 @@ final class MCPServer {
         return (Int((s.width * k).rounded()), Int((s.height * k).rounded()))
     }
 
-    /// "640×360 as you see it, 1280×720 at full resolution (×2)": the line the model needs for ffmpeg.
+    /// "2560×1600 (shown to you at 1280×800)": the real size, which only the ffmpeg tool needs.
     private func sizeLine() throws -> String {
         let s = try fullSize(), (w, h) = try viewSize()
-        let k = 1 / Self.viewScale(s)
-        return String(format: "%d×%d as you see it, %.0f×%.0f at full resolution (×%@)", w, h, s.width, s.height, Self.factor(k))
-    }
-
-    static func factor(_ k: Double) -> String {
-        let s = String(format: "%.4f", k)
-        return s.replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
+        let real = String(format: "%.0f×%.0f", s.width, s.height)
+        return w == Int(s.width) && h == Int(s.height) ? real : "\(real) (shown to you at \(w)×\(h))"
     }
 
     /// View rect -> full-resolution rect.
@@ -143,14 +138,9 @@ final class MCPServer {
         String(format: "{x: %.0f, y: %.0f, w: %.0f, h: %.0f}", r.minX, r.minY, r.width, r.height)
     }
 
-    /// A view box plus its full-resolution box, for ffmpeg.
-    private func boxText(_ v: CGRect, scale: Double) -> String {
-        "\(fmt(v)) full \(fmt(full(v, scale: scale).integral))"
-    }
-
     private func rect(_ v: Any?) throws -> CGRect {
         guard let d = v as? [String: Any], let x = num(d["x"]), let y = num(d["y"]), let w = num(d["w"]), let h = num(d["h"]) else {
-            throw ToolError(message: "A region needs x, y, w, h (pixels in the image as you see it).")
+            throw ToolError(message: "A region needs x, y, w and h, in pixels of the image as you see it.")
         }
         return CGRect(x: x, y: y, width: w, height: h)
     }
@@ -162,11 +152,11 @@ final class MCPServer {
         var out = try (a["regions"] as? [Any] ?? []).map(rect)
         for id in a["text_ids"] as? [Any] ?? [] {
             guard let i = (id as? NSNumber)?.intValue, let r = textBoxes[i] else {
-                throw ToolError(message: "Unknown text id \(id). Call find_text first.")
+                throw ToolError(message: "There's no text id \(id). Call find_text first; ids only last until the next edit.")
             }
             out.append(r)
         }
-        guard !out.isEmpty else { throw ToolError(message: "Give `regions` and/or `text_ids`.") }
+        guard !out.isEmpty else { throw ToolError(message: "Say what to change: text_ids from find_text, or regions.") }
         return out
     }
 
@@ -184,14 +174,14 @@ final class MCPServer {
             let vw = Double(img.width) * s, vh = Double(img.height) * s
             let req = VNDetectFaceRectanglesRequest()
             try VNImageRequestHandler(cgImage: img).perform([req])
-            let faces = (req.results ?? []).map { boxText(visionRect($0.boundingBox, vw, vh), scale: s) }
-            return [text(at + (faces.isEmpty ? "No faces found." : "Faces:\n" + faces.joined(separator: "\n")))]
+            let faces = (req.results ?? []).map { fmt(visionRect($0.boundingBox, vw, vh)) }
+            return [text(at + (faces.isEmpty ? "No faces found." : "Faces (pass these as regions):\n" + faces.joined(separator: "\n")))]
 
         case "zoom":
             let (img, at) = try still(a)
             let r = try rect(a["region"])
             let crop = ImageOps.crop(img, to: full(r))
-            return [text(at + "Region \(boxText(r, scale: viewScale)) at higher resolution. Coordinates stay those of the full frame."),
+            return [text(at + "Close-up of \(fmt(r)). Positions are still those of the whole \(isVideo ? "frame" : "image")."),
                     jpeg(ImageOps.resized(crop, longEdge: 1024))]
 
         case "ffmpeg":
@@ -259,17 +249,17 @@ final class MCPServer {
                 let v = visionRect(box, vw, vh)
                 let id = textBoxes.count + 1
                 textBoxes[id] = v
-                lines.append("[\(id)] \"\(str[r])\" \(boxText(v, scale: s))")
+                lines.append("[\(id)] \"\(str[r])\" \(fmt(v))")
             }
         }
         if lines.isEmpty { return "No matching text found." }
         let cap = 300
-        let more = lines.count > cap ? "\n… \(lines.count - cap) more; pass query or pattern to narrow down." : ""
-        var uses: [String] = []
-        if !isVideo { uses.append("use their ids with blur/redact/highlight via text_ids") }
-        if ffmpeg != nil { uses.append("use the full boxes with ffmpeg") }
-        let use = uses.isEmpty ? "" : " (" + uses.joined(separator: ", or ") + ")"
-        return "Text boxes as you see them, then at full resolution\(use):\n" + lines.prefix(cap).joined(separator: "\n") + more
+        let more = lines.count > cap ? "\n… \(lines.count - cap) more; use query or pattern to narrow it down." : ""
+        let canMark = !isVideo || ffmpeg != nil
+        let use = canMark ? " Pass the ids to blur, redact or highlight." : ""
+        let moves = isVideo ? " These positions are for this moment only: if the text moves, check other times too." : ""
+        let note = (use + moves).trimmingCharacters(in: .whitespaces)
+        return "Found:\n" + lines.prefix(cap).joined(separator: "\n") + more + (note.isEmpty ? "" : "\n" + note)
     }
 
     private func finish(_ a: [String: Any]) throws -> String {
@@ -299,13 +289,18 @@ final class MCPServer {
     // MARK: ffmpeg
 
     private func runFFmpeg(_ a: [String: Any]) throws -> [[String: Any]] {
-        guard let ffmpeg else {
-            throw ToolError(message: "ffmpeg isn't installed, so this tool can't run. Tell the user to install it (brew install ffmpeg).")
-        }
         let filter = (a["filter"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let args = (a["args"] as? [Any] ?? []).map { ($0 as? NSNumber)?.stringValue ?? "\($0)" }
         guard filter?.isEmpty == false || !args.isEmpty else {
-            throw ToolError(message: "Give a `filter` and/or `args`.")
+            throw ToolError(message: "Give a filter, args, or both.")
+        }
+        return try ffmpegEdit(filter: filter, args: args, previewTime: num(a["preview_time"]) ?? 0, what: "Done.")
+    }
+
+    /// Runs one ffmpeg pass on the current file and makes the result current.
+    private func ffmpegEdit(filter: String?, args: [String], previewTime: Double, what: String) throws -> [[String: Any]] {
+        guard let ffmpeg else {
+            throw ToolError(message: "ffmpeg isn't installed, so this can't be done. Tell the user it needs ffmpeg (brew install ffmpeg).")
         }
         editCount += 1
         // Edited images live in memory; write the current one out for ffmpeg (removed afterwards).
@@ -323,21 +318,67 @@ final class MCPServer {
         let dest = dir.appendingPathComponent(output)
         if r.timedOut {
             try? FileManager.default.removeItem(at: dest)
-            throw ToolError(message: "ffmpeg took too long and was stopped. Try something simpler.")
+            throw ToolError(message: "That took too long and was stopped. Try something simpler.")
         }
         guard r.status == 0, (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) ?? 0 > 0 else {
             try? FileManager.default.removeItem(at: dest)
             let tail = FFmpeg.tail(r.stderr)
-            throw ToolError(message: "ffmpeg failed (exit \(r.status)):\n" + (tail.isEmpty ? "no output file" : tail))
+            throw ToolError(message: "ffmpeg failed:\n" + (tail.isEmpty ? "no output file" : tail))
         }
         if !isVideo {
             guard let src = CGImageSourceCreateWithURL(dest as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
                 throw ToolError(message: "ffmpeg's output isn't a readable image.")
             }
             try? FileManager.default.removeItem(at: dest) // the image lives in memory now
-            return try commit(img, "ffmpeg done.")
+            return try commit(img, what)
         }
-        return try commitVideo(dest, "ffmpeg done.", previewTime: num(a["preview_time"]) ?? 0)
+        return try commitVideo(dest, what, previewTime: previewTime)
+    }
+
+    /// blur / redact / highlight on a video: builds the ffmpeg filter so the model never has to.
+    private func markVideo(_ name: String, _ a: [String: Any]) throws -> [[String: Any]] {
+        let info = try videoInfo()
+        let k = 1 / viewScale
+        let pad = num(a["padding"]) ?? (name == "highlight" ? 6 : 4)
+        let frame = CGRect(origin: .zero, size: info.size)
+        // Full-resolution boxes with even sizes (needed for yuv420p).
+        let boxes = try regions(a).compactMap { r -> (x: Int, y: Int, w: Int, h: Int)? in
+            let f = CGRect(x: r.minX * k, y: r.minY * k, width: r.width * k, height: r.height * k)
+                .insetBy(dx: -pad * k, dy: -pad * k).intersection(frame).integral
+            guard f.width >= 2, f.height >= 2 else { return nil }
+            return (Int(f.minX) & ~1, Int(f.minY) & ~1, max(2, Int(f.width) & ~1), max(2, Int(f.height) & ~1))
+        }
+        guard !boxes.isEmpty else { throw ToolError(message: "Those regions are outside the frame.") }
+
+        let from = max(num(a["from"]) ?? 0, 0)
+        let to = min(num(a["to"]) ?? info.duration, info.duration)
+        guard to > from else { throw ToolError(message: "`to` has to be after `from`.") }
+        let whole = from <= 0.01 && to >= info.duration - 0.01
+        let enable = whole ? "" : String(format: ":enable='between(t,%.3f,%.3f)'", from, to)
+        let when = whole ? "" : String(format: " from %.1fs to %.1fs", from, to)
+
+        let filter: String
+        switch name {
+        case "blur":
+            // Strong enough that text stays unreadable; weaker blurs leave it legible.
+            let n = boxes.count
+            var parts = ["[0:v]split=\(n + 1)[v0]" + (1...n).map { "[c\($0)]" }.joined()]
+            for (i, b) in boxes.enumerated() {
+                let sigma = max(40, min(b.w, b.h) / 2)
+                parts.append("[c\(i + 1)]crop=\(b.w):\(b.h):\(b.x):\(b.y),gblur=sigma=\(sigma):steps=3[b\(i + 1)]")
+            }
+            for (i, b) in boxes.enumerated() {
+                let out = i == n - 1 ? "" : "[v\(i + 1)]"
+                parts.append("[v\(i)][b\(i + 1)]overlay=\(b.x):\(b.y)\(enable)\(out)")
+            }
+            filter = parts.joined(separator: ";")
+        default:
+            let style = name == "redact" ? "color=black:t=fill" : "color=red:t=\(max(3, Int((4 * k).rounded())))"
+            filter = boxes.map { "drawbox=x=\($0.x):y=\($0.y):w=\($0.w):h=\($0.h):\(style)\(enable)" }.joined(separator: ",")
+        }
+        let verb = ["blur": "Blurred", "redact": "Covered", "highlight": "Highlighted"][name]!
+        let what = "\(verb) \(boxes.count) area\(boxes.count == 1 ? "" : "s")\(when)."
+        return try ffmpegEdit(filter: filter, args: [], previewTime: whole ? 0 : (from + to) / 2, what: what)
     }
 
     // MARK: Image tools
@@ -377,8 +418,8 @@ final class MCPServer {
                 let v = r.insetBy(dx: -pad, dy: -pad)
                 return EditOp(type: name, x: v.minX / Double(vw), y: v.minY / Double(vh), w: v.width / Double(vw), h: v.height / Double(vh))
             }
-            let verb = ["blur": "Blurred", "redact": "Redacted", "highlight": "Highlighted"][name]!
-            return try commit(ImageOps.apply(ops, to: img), "\(verb) \(ops.count) region\(ops.count == 1 ? "" : "s").")
+            let verb = ["blur": "Blurred", "redact": "Covered", "highlight": "Highlighted"][name]!
+            return try commit(ImageOps.apply(ops, to: img), "\(verb) \(ops.count) area\(ops.count == 1 ? "" : "s").")
 
         case "arrow":
             guard let from = a["from"] as? [String: Any], let to = a["to"] as? [String: Any],
@@ -396,9 +437,10 @@ final class MCPServer {
                                              fontSize: (num(a["size"]) ?? 18) * f, color: ImageOps.color(named: a["color"] as? String)),
                               "Added a label.")
 
-        // Fallbacks, only listed when ffmpeg isn't available.
-        case "crop" where ffmpeg == nil:
+        case "crop":
             return try commit(ImageOps.crop(img, to: full(try rect(a["region"]))), "Cropped.")
+
+        // Fallbacks, only listed when ffmpeg isn't available.
 
         case "rotate" where ffmpeg == nil:
             let deg = num(a["degrees"]) ?? 90
@@ -481,16 +523,20 @@ final class MCPServer {
         switch name {
         case "frame":
             let (f, at) = try still(a)
-            return [text(at + "frame, \(try sizeLine()):"), jpeg(ImageOps.resized(f, longEdge: Self.viewEdge))]
+            return [text(at + "the frame:"), jpeg(ImageOps.resized(f, longEdge: Self.viewEdge))]
 
-        // Fallbacks, only listed when ffmpeg isn't available.
-        case "trim" where ffmpeg == nil:
+        case "blur", "redact", "highlight":
+            return try markVideo(name, a)
+
+        case "trim":
             let start = num(a["start"]) ?? 0, end = num(a["end"]) ?? info.duration
-            return try applyVideo([EditOp(type: "trim", start: start, end: end)], String(format: "Kept %.1fs–%.1fs.", start, end))
-        case "crop" where ffmpeg == nil:
+            return try applyVideo([EditOp(type: "trim", start: start, end: end)], String(format: "Kept %.1fs to %.1fs.", start, end))
+        case "crop":
             let r = try rect(a["region"])
             let w = Double(vw), h = Double(vh)
             return try applyVideo([EditOp(type: "crop", x: r.minX / w, y: r.minY / h, w: r.width / w, h: r.height / h)], "Cropped.")
+
+        // Fallback, only listed when ffmpeg isn't available.
         case "scale" where ffmpeg == nil:
             let f = num(a["factor"]) ?? 1
             return try applyVideo([EditOp(type: "scale", value: f)], "Scaled by \(f).")
@@ -501,11 +547,13 @@ final class MCPServer {
     }
 
     // MARK: Tool definitions
+    //
+    // Written for the model: say what each tool is for and when to reach for it, not how it works.
 
     private static let region: [String: Any] = [
         "type": "object", "required": ["x", "y", "w", "h"],
         "properties": ["x": ["type": "number"], "y": ["type": "number"], "w": ["type": "number"], "h": ["type": "number"]],
-        "description": "Pixels in the image as you see it, origin top-left.",
+        "description": "A box in pixels of the image as you see it, from the top-left corner.",
     ]
     private static let point: [String: Any] = [
         "type": "object", "required": ["x", "y"], "properties": ["x": ["type": "number"], "y": ["type": "number"]],
@@ -513,148 +561,120 @@ final class MCPServer {
     private static let colorProp: [String: Any] = [
         "type": "string", "enum": ["red", "yellow", "green", "blue", "orange", "purple", "white", "black"], "description": "Default red.",
     ]
-    private static let timeProp: [String: Any] = ["type": "number", "description": "Seconds into the video (default 0)."]
+    private static let timeProp: [String: Any] = ["type": "number", "description": "Seconds into the recording. Default 0."]
 
     private static func tool(_ name: String, _ description: String, _ props: [String: Any] = [:], required: [String] = []) -> [String: Any] {
         ["name": name, "description": description,
          "inputSchema": ["type": "object", "properties": props, "required": required]]
     }
 
-    private static let regionsProps: [String: Any] = [
-        "regions": ["type": "array", "items": region],
-        "text_ids": ["type": "array", "items": ["type": "integer"], "description": "Box ids from the last find_text."],
-        "padding": ["type": "number", "description": "Extra pixels around each region."],
-    ]
+    /// What to blur, redact or highlight; for videos also when.
+    private static func markProps(video: Bool) -> [String: Any] {
+        var p: [String: Any] = [
+            "text_ids": ["type": "array", "items": ["type": "integer"], "description": "Ids from find_text. Use these for text."],
+            "regions": ["type": "array", "items": region, "description": "Boxes, for anything that isn't text, or from find_faces."],
+            "padding": ["type": "number", "description": "Extra space around each area, in pixels. Optional."],
+        ]
+        if video {
+            p["from"] = ["type": "number", "description": "Start, in seconds. Leave out to start at the beginning."]
+            p["to"] = ["type": "number", "description": "End, in seconds. Leave out to go to the end."]
+        }
+        return p
+    }
 
-    private static let doneTool = tool("done", "Call once when finished, with one short sentence for the user about what you did (or why you couldn't).",
+    private static func markTools(video: Bool) -> [[String: Any]] {
+        let when = video ? " Use from and to if it's only on screen for part of the recording." : ""
+        return [
+            tool("blur", "Blur things so they can't be read, like emails, names or keys." + when, markProps(video: video)),
+            tool("redact", "Cover things with solid black boxes." + when, markProps(video: video)),
+            tool("highlight", "Draw a red outline around things to point them out." + when, markProps(video: video)),
+        ]
+    }
+
+    private static let doneTool = tool("done", "Call this once at the end, with one short sentence for the user about what you did, or why you couldn't.",
                                        ["message": ["type": "string"]], required: ["message"])
     private static let undoTool = tool("undo", "Undo the last edit.")
 
     private static func findTextTool(video: Bool) -> [String: Any] {
-        var props: [String: Any] = ["query": ["type": "string"], "pattern": ["type": "string"]]
+        var props: [String: Any] = [
+            "query": ["type": "string", "description": "Words to look for."],
+            "pattern": ["type": "string", "description": "A regex, for kinds of text like emails or phone numbers."],
+        ]
         if video { props["time"] = timeProp }
-        return tool("find_text", "On-device OCR with exact boxes" + (video ? " in the frame at `time`" : "")
-                    + ", as you see them and at full resolution. Use `query` for literal text or `pattern` (regex) for kinds of text, e.g. emails. Without either, lists every line.",
-                    props)
+        let what = video ? "Find text in the frame at a moment of the recording" : "Find text in the image"
+        return tool("find_text", what + " and get its exact position. Use this before blurring, covering or highlighting text, "
+                    + "and pass its ids on: they're exact, guessed boxes aren't. Leave out query and pattern to list all text.", props)
     }
 
     private static func ffmpegTool(video: Bool) -> [String: Any] {
-        let kind = video ? "video" : "image"
         var props: [String: Any] = [
-            "filter": ["type": "string", "description": "A filtergraph, passed as -filter_complex. The input is [0:v]" + (video ? " (audio [0:a])" : "") + "."],
+            "filter": ["type": "string", "description": "An ffmpeg filtergraph. The input is [0:v]" + (video ? ", audio [0:a]." : ".")],
             "args": ["type": "array", "items": ["type": "string"],
-                     "description": "Extra output options, one per item, e.g. " + (video ? #"["-ss", "2", "-to", "8"] or ["-an"]"# : #"["-vf", "transpose=1"]"# ) + "."],
+                     "description": "Extra output options, e.g. " + (video ? #"["-an"] to drop the sound."# : #"["-vf", "transpose=1"]."#)],
         ]
-        if video { props["preview_time"] = ["type": "number", "description": "Which frame of the result to show you (seconds, default 0)."] }
-        var d = """
-        Run ffmpeg on the current \(kind). QuickSnap adds -i <current file>, the output file and encoding; you give `filter` \
-        and/or `args` (no file paths, URLs or extra inputs). ffmpeg works in FULL-RESOLUTION pixels: use the `full` boxes from \
-        find_text/find_faces, or multiply what you see by the scale factor. Examples, with X:Y:W:H a full-resolution box:
-        blur: [0:v]crop=W:H:X:Y,gblur=sigma=40:steps=3[b];[0:v][b]overlay=X:Y (for text keep sigma ≥ 40 and pad the box \
-        by ~10px; weaker blurs stay readable)
-        black box: drawbox=x=X:y=Y:w=W:h=H:color=black:t=fill
-        several regions: crop each from [0:v] (split it first) and chain overlays.
-        """
-        if video {
-            d += """
-
-            only during part of the video: overlay=X:Y:enable='between(t,2,5)' (drawbox takes enable= too).
-            trim: args ["-ss","2","-to","8"]. Also crop=W:H:X:Y, scale=iw/2:-2, setpts=PTS/2 (speed up; add -an), fps=15. Keep sizes even.
-            Returns a frame of the result; check it.
-            """
-        } else {
-            d += """
-
-            Also crop=W:H:X:Y, scale=iw/2:-1, transpose=1 (90° clockwise), hflip, eq=brightness=0.1.
-            Returns the result; check it.
-            """
-        }
-        return tool("ffmpeg", d, props)
+        if video { props["preview_time"] = ["type": "number", "description": "Which moment of the result to show you. Default 0."] }
+        let examples = video
+            ? "changing speed (setpts=PTS/2, with -an), resizing (scale=iw/2:-2) or adjusting colours"
+            : "rotating (transpose=1 turns it right), flipping, resizing (scale=iw/2:-1) or adjusting colours"
+        return tool("ffmpeg", "Run ffmpeg for anything the other tools don't do, such as \(examples). "
+                    + "QuickSnap supplies the input and output files. Pixel positions here are the real size, "
+                    + "which edit results tell you, not the size you see.", props)
     }
 
     static func tools(isVideo: Bool, hasFFmpeg: Bool) -> [[String: Any]] {
         if isVideo {
             var list: [[String: Any]] = [
-                tool("frame", "See the frame at a time (seconds).", ["time": timeProp], required: ["time"]),
+                tool("frame", "Look at the recording at a moment.", ["time": timeProp], required: ["time"]),
                 findTextTool(video: true),
-                tool("find_faces", "Exact boxes of faces in the frame at `time`, as you see them and at full resolution.", ["time": timeProp]),
-                tool("zoom", "See a region of the frame at `time` at higher resolution.", ["region": region, "time": timeProp], required: ["region"]),
+                tool("find_faces", "Find faces in the frame at a moment and get their boxes.", ["time": timeProp]),
+                tool("zoom", "Look closer at part of a frame, for small details.", ["region": region, "time": timeProp], required: ["region"]),
+            ]
+            if hasFFmpeg { list += markTools(video: true) }
+            list += [
+                tool("trim", "Keep only the part between start and end, in seconds.",
+                     ["start": ["type": "number"], "end": ["type": "number"]], required: ["start", "end"]),
+                tool("crop", "Keep only this part of the frame, for the whole recording.", ["region": region], required: ["region"]),
             ]
             if hasFFmpeg {
                 list.append(ffmpegTool(video: true))
             } else {
-                list += [
-                    tool("trim", "Keep only the part from start to end (seconds).", ["start": ["type": "number"], "end": ["type": "number"]], required: ["start", "end"]),
-                    tool("crop", "Keep only this region of the frame for the whole video.", ["region": region], required: ["region"]),
-                    tool("scale", "Resize by a factor (0.5 = half).", ["factor": ["type": "number"]], required: ["factor"]),
-                ]
+                list.append(tool("scale", "Resize. 0.5 is half size.", ["factor": ["type": "number"]], required: ["factor"]))
             }
             return list + [undoTool, doneTool]
         }
         var list: [[String: Any]] = [
             findTextTool(video: false),
-            tool("find_faces", "Exact boxes of faces in the image, as you see them and at full resolution."),
-            tool("zoom", "See a region at higher resolution before acting on it.", ["region": region], required: ["region"]),
-            tool("blur", "Blur regions so their content can't be read.", regionsProps),
-            tool("redact", "Cover regions with solid black boxes.", regionsProps),
-            tool("highlight", "Draw red rounded rectangles around regions.", regionsProps),
-            tool("arrow", "Draw an arrow pointing at something; `to` is the tip.", ["from": point, "to": point, "color": colorProp], required: ["from", "to"]),
-            tool("label", "Add a short text label; x, y is its top-left corner.",
+            tool("find_faces", "Find faces in the image and get their boxes."),
+            tool("zoom", "Look closer at part of the image, for small details.", ["region": region], required: ["region"]),
+        ] + markTools(video: false) + [
+            tool("arrow", "Draw an arrow pointing at something. `to` is where the tip goes.", ["from": point, "to": point, "color": colorProp], required: ["from", "to"]),
+            tool("label", "Add a short text label. x and y are its top-left corner.",
                  ["text": ["type": "string"], "x": ["type": "number"], "y": ["type": "number"],
-                  "size": ["type": "number", "description": "Font size in pixels, default 18."], "color": colorProp],
+                  "size": ["type": "number", "description": "Font size. Default 18."], "color": colorProp],
                  required: ["text", "x", "y"]),
+            tool("crop", "Keep only this part of the image.", ["region": region], required: ["region"]),
         ]
         if hasFFmpeg {
             list.append(ffmpegTool(video: false))
         } else {
             list += [
-                tool("crop", "Keep only this region.", ["region": region], required: ["region"]),
                 tool("rotate", "Rotate clockwise.", ["degrees": ["type": "number", "enum": [90, 180, 270]]], required: ["degrees"]),
-                tool("scale", "Resize by a factor (0.5 = half).", ["factor": ["type": "number"]], required: ["factor"]),
+                tool("scale", "Resize. 0.5 is half size.", ["factor": ["type": "number"]], required: ["factor"]),
             ]
         }
         return list + [undoTool, doneTool]
     }
 
-    /// Short system prompt; the tool descriptions carry the details.
-    /// `size` is the full-resolution size of the image or video.
-    static func instructions(isVideo: Bool, size: CGSize, hasFFmpeg: Bool) -> String {
-        let k = viewScale(size)
-        let view = String(format: "%.0f×%.0f", (size.width * k).rounded(), (size.height * k).rounded())
-        let fullRes = String(format: "%.0f×%.0f", size.width, size.height)
-        let scale = """
-        Coordinates for find_text, zoom\(isVideo ? "" : " and the drawing tools") are pixels in what you see (\(view)), origin \
-        top-left. The ffmpeg tool works at full resolution, \(fullRes): multiply by \(factor(1 / k)), or use the `full` boxes \
-        that find_text and find_faces report.
+    /// The system prompt: the job and how to work. The tools explain themselves.
+    static func instructions(isVideo: Bool, hasFFmpeg: Bool) -> String {
+        let thing = isVideo ? "screen recording" : "screenshot"
+        var s = """
+        You edit a \(thing) for the user. Make only the changes they ask for. Each edit shows you the result: check it, \
+        and undo or fix anything that's off. When you're finished, call done with one short sentence for the user.
         """
-        if isVideo {
-            let tools: String
-            if hasFFmpeg {
-                tools = """
-                Edit with the ffmpeg tool (blur, cover, trim, crop, resize, speed, and more). \(scale) To blur or cover text, \
-                call find_text with a time (and query or pattern) for exact boxes; if it moves or only shows for part of the \
-                video, look at frames at several times and use enable='between(t,a,b)' per region.
-                """
-            } else {
-                tools = """
-                Frames you see are \(view); coordinates are pixels in them, origin top-left. Only trim, crop and scale are \
-                available because ffmpeg isn't installed; for blur, redaction or annotations, say in done that they need \
-                ffmpeg (brew install ffmpeg).
-                """
-            }
-            return """
-            You edit a screen recording for the user with the quicksnap tools. \(tools) Look at frames before cutting. Each edit \
-            returns a frame: check it and undo or fix mistakes. Make only the edits asked for, then call done with one short sentence.
-            """
+        if isVideo && !hasFFmpeg {
+            s += " Blurring, covering or highlighting things in a recording needs ffmpeg, which isn't installed. If that's asked for, say so in done."
         }
-        let extra = hasFFmpeg
-            ? " For anything else (crop, rotate, resize, colors, effects) use the ffmpeg tool. \(scale)"
-            : " The image you see is \(view); all coordinates are pixels in it, origin top-left."
-        return """
-        You edit a screenshot for the user with the quicksnap tools.\(extra) To act on text, call find_text first (query for \
-        literal text, pattern for kinds like emails or phone numbers) and pass its ids to blur/redact/highlight: those boxes \
-        are exact, your estimates aren't. Use zoom when something is small. Each edit returns the result: check it and undo \
-        or fix mistakes. Make only the edits asked for, then call done with one short sentence.
-        """
+        return s
     }
 }

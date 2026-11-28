@@ -57,9 +57,11 @@ enum AIEditor {
             jpegs = [ImageOps.encode(small, as: .jpeg, quality: 0.8)].compactMap { $0 }
             description = "Screenshot."
         }
-        description += "\nInstruction: \(instruction)"
+        let k = MCPServer.viewScale(size)
+        description += String(format: " Shown to you at %.0f×%.0f.\nInstruction: %@",
+                              (size.width * k).rounded(), (size.height * k).rounded(), instruction)
         let ffmpeg = FFmpeg.locate(searchPath: loginPATH)
-        let system = MCPServer.instructions(isVideo: isVideo, size: size, hasFFmpeg: ffmpeg != nil)
+        let system = MCPServer.instructions(isVideo: isVideo, hasFFmpeg: ffmpeg != nil)
         let server = Bundle.main.executablePath ?? CommandLine.arguments[0]
         // The MCP server's arguments; passing ffmpeg's path keeps the tools in step with the prompt.
         let serverArgs = ["--mcp", dir.path, "--ffmpeg", ffmpeg ?? "none"]

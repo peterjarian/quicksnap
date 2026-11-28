@@ -46,7 +46,18 @@ private struct CaptureCard: View {
     let actions: PopupActions
     @FocusState private var focused: Bool
 
-    static let width: CGFloat = 560
+    static let maxWidth: CGFloat = 560
+    static let minWidth: CGFloat = 400
+    static let inset: CGFloat = 10
+    static let maxPreviewHeight: CGFloat = 340
+
+    /// The card hugs the preview's fitted width so the screenshot and the
+    /// prompt field below it share the same left and right edges.
+    private var width: CGFloat {
+        guard let size = session.preview?.size, size.width > 0, size.height > 0 else { return Self.maxWidth }
+        let fitted = min(Self.maxWidth - Self.inset * 2, Self.maxPreviewHeight * size.width / size.height)
+        return max(Self.minWidth, (fitted + Self.inset * 2).rounded())
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -60,8 +71,8 @@ private struct CaptureCard: View {
                             fix: { if case .badPath = ai.state { actions.openSettings() } else { actions.openSetup() } })
             }
         }
-        .padding(10)
-        .frame(width: Self.width)
+        .padding(Self.inset)
+        .frame(width: width)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.14)))
         .onChange(of: focused) { _, f in if f { actions.engaged() } }
@@ -77,7 +88,7 @@ private struct CaptureCard: View {
                     .aspectRatio(img.size, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.black.opacity(0.25)))
-                    .frame(maxWidth: .infinity, maxHeight: 340)
+                    .frame(maxWidth: .infinity, maxHeight: Self.maxPreviewHeight)
             } else if let img = session.preview {
                 Image(nsImage: img)
                     .resizable()
@@ -89,7 +100,7 @@ private struct CaptureCard: View {
                         FileDragArea(url: { session.fileURL }, dragImage: { session.preview },
                                      onDoubleClick: actions.open, menu: { menuActions })
                     }
-                    .frame(maxWidth: .infinity, maxHeight: 340)
+                    .frame(maxWidth: .infinity, maxHeight: Self.maxPreviewHeight)
                     .help("Drag into any app · double-click to open")
             } else {
                 RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(0.25)).frame(height: 200)

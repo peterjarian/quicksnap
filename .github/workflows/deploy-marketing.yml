@@ -51,19 +51,20 @@ jobs:
             exit 1
           fi
 
+          # JSON output instead of scraping stdout: the CLI's plain output changes with its
+          # environment (it already switches to JSON when it detects an AI agent).
           deployment_output="$(
             npx --yes vercel@53.1.1 deploy \
               --prod \
               --archive=tgz \
               --yes \
+              --format json \
               --token "$VERCEL_TOKEN"
           )"
           printf '%s\n' "$deployment_output"
-          # Vercel can print warnings to stdout before the deployment URL.
-          deployment_url="$(printf '%s\n' "$deployment_output" | grep -E '^https://[[:alnum:].-]+\.vercel\.app$' || true)"
-          if [[ -z "$deployment_url" || "$deployment_url" == *$'\n'* ]]; then
-            echo "Could not find exactly one deployment URL in the Vercel output." >&2
+          deployment_url="$(printf '%s\n' "$deployment_output" | jq --exit-status --raw-output '.deployment.url')" || {
+            echo "Could not read the deployment URL from the Vercel output." >&2
             exit 1
-          fi
+          }
           echo "Deployed $deployment_url."
           echo "Deployed [$deployment_url]($deployment_url)." >> "$GITHUB_STEP_SUMMARY"

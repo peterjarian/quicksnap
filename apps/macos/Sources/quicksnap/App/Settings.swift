@@ -53,6 +53,14 @@ enum AIProvider: Hashable, Identifiable {
     }
 
     var id: String { rawValue }
+    /// The registry's ACP version of a built-in CLI, installed when the CLI itself is missing.
+    var acpTwin: String? {
+        switch self {
+        case .claude: return "claude-acp"
+        case .codex: return "codex-acp"
+        case .acp: return nil
+        }
+    }
     var isACP: Bool { if case .acp = self { return true } else { return false } }
     var acpAgent: ACPAgent? { if case .acp(let id) = self { return ACPRegistry.lookup(id) } else { return nil } }
 

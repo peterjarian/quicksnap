@@ -272,8 +272,11 @@ final class CaptureSession: ObservableObject {
     private func adopt(_ output: URL) async throws {
         switch content {
         case .image:
+            // Decode now: the edit's temporary folder is deleted right after this, and ImageIO
+            // otherwise reads the file lazily when the preview first draws.
+            let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
             guard let src = CGImageSourceCreateWithURL(output as CFURL, nil),
-                  let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw AIEditor.AIError.failed("Couldn't read the edited image.") }
+                  let img = CGImageSourceCreateImageAtIndex(src, 0, options) else { throw AIEditor.AIError.failed("Couldn't read the edited image.") }
             await set(.image(img), recordHistory: true)
         case .video(let url):
             let backup = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap/\(UUID().uuidString).mp4")

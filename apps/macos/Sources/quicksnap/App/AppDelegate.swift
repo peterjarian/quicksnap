@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setUpStatusItem()
         setUpMainMenu()
         if let demo = Demo.request { Demo.run(self, out: demo.out, image: demo.image); return }
+        if let flow = Demo.flowRequest { Demo.runFlow(self, out: flow.out, image: flow.image); return }
         hotkey.trigger = settings.trigger
         hotkey.onPress = { [weak self] in self?.handlePress() }
         hotkey.onRelease = { [weak self] in self?.handleRelease() }

@@ -5,7 +5,7 @@ import SwiftUI
 /// the ACP registry, then install it, connect, and sign in if needed.
 @MainActor
 final class ProviderSetupModel: ObservableObject {
-    enum Step { case choose, connect }
+    enum Step: Int { case choose, connect, done }
 
     enum Phase: Equatable {
         case idle
@@ -32,6 +32,11 @@ final class ProviderSetupModel: ObservableObject {
     @Published private(set) var installed: Set<AIProvider> = []
     /// `--demo`: don't start real installs or checks.
     var demo = false
+    /// What setup actually connected: the selection, or for Claude Code / Codex without their
+    /// CLI, the official ACP version QuickSnap installs instead (same account).
+    @Published private(set) var effective: AIProvider?
+    /// `--demo-flow`: act as if the CLI isn't installed, to show a first install.
+    var pretendCLIMissing = false
 
     /// `--demo`: show a specific state.
     func pin(_ step: Step, _ phase: Phase, models: [ACPSession.ModelOption] = [], model: String = "") {
@@ -112,6 +117,7 @@ final class ProviderSetupModel: ObservableObject {
 
     func connect() {
         guard let p = selection else { return }
+        effective = nil
         step = .connect
         models = []
         model = Settings.shared.model(for: p)
@@ -125,6 +131,7 @@ final class ProviderSetupModel: ObservableObject {
         work = nil
         step = .choose
         phase = .idle
+        effective = nil
     }
 
     func retry() { if let p = selection { work?.cancel(); work = Task { await run(p) } } }
@@ -133,8 +140,10 @@ final class ProviderSetupModel: ObservableObject {
         phase = .connecting
         guard case .acp(let id) = p else {
             let override = Settings.shared.pathOverride(for: p)
+            let pretend = pretendCLIMissing
             let result: Result<String, Error> = await Task.detached {
                 do {
+                    if pretend { throw AIEditor.AIError.cliNotFound(p) }
                     let path = try AIEditor.resolveBinary(p, override: override)
                     let v = try await AIEditor.version(of: path)
                     return .success([v, NSString(string: path).abbreviatingWithTildeInPath].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -142,12 +151,27 @@ final class ProviderSetupModel: ObservableObject {
             }.value
             guard !Task.isCancelled else { return }
             switch result {
-            case .success(let detail): phase = .ready(detail)
-            case .failure(AIEditor.AIError.cliNotFound): phase = .missingCLI
+            case .success(let detail):
+                effective = p
+                phase = .ready(detail)
+            case .failure(AIEditor.AIError.cliNotFound):
+                // No CLI: install the official ACP version instead, when it can run here.
+                if let twin = p.acpTwin, let agent = ACPRegistry.lookup(twin),
+                   ACPInstaller.runner(agent).map({ AIEditor.which($0) != nil }) ?? true {
+                    effective = .acp(twin)
+                    await runACP(twin, shownAs: p)
+                } else {
+                    phase = .missingCLI
+                }
             case .failure(let e): phase = .failed(e.localizedDescription)
             }
             return
         }
+        effective = p
+        await runACP(id, shownAs: p)
+    }
+
+    private func runACP(_ id: String, shownAs p: AIProvider) async {
         guard let agent = ACPRegistry.shared.agent(id) ?? ACPRegistry.lookup(id) else {
             phase = .failed("This agent isn't in the registry anymore."); return
         }
@@ -162,7 +186,7 @@ final class ProviderSetupModel: ObservableObject {
                 if !Task.isCancelled { phase = .failed(error.localizedDescription) }
                 return
             }
-            installed.insert(p)
+            installed.insert(.acp(id))
         }
         guard !Task.isCancelled else { return }
         phase = .connecting
@@ -174,7 +198,7 @@ final class ProviderSetupModel: ObservableObject {
             Settings.shared.setACPModelOptions(models, for: id)
             if !model.isEmpty, !models.contains(where: { $0.id == model }) { model = "" }
             let how = ACPAgent.Method.label(agent.method)
-            phase = .ready(["v\(version ?? agent.version)", how, current.flatMap { c in models.first { $0.id == c }?.name }.flatMap { $0.lowercased() == "default" ? nil : "default model \($0)" }]
+            phase = .ready(["v\(version ?? agent.version)", how, current.flatMap { c in models.first { $0.id == c }?.name }.flatMap { $0.lowercased().hasPrefix("default") ? nil : "default model \($0)" }]
                 .compactMap { $0 }.joined(separator: " · "))
         case .needsAuth(let methods): phase = .needsAuth(methods)
         case .failed(let message): phase = .failed(message)
@@ -182,14 +206,14 @@ final class ProviderSetupModel: ObservableObject {
     }
 
     func signIn(_ method: ACPSession.AuthMethod) {
-        guard case .acp(let id) = selection, let agent = ACPRegistry.lookup(id) else { return }
+        guard case .acp(let id) = effective ?? selection, let agent = ACPRegistry.lookup(id) else { return }
         phase = .signingIn(method: method.name, terminal: method.type == "terminal")
         work?.cancel()
         work = Task {
             do {
                 try await ACPSession.authenticate(agent, method)
                 if method.type == "terminal" { return } // the user comes back and presses Check Again
-                await run(.acp(id))
+                await runACP(id, shownAs: self.selection ?? .acp(id))
             } catch {
                 if !Task.isCancelled { phase = .failed(error.localizedDescription) }
             }
@@ -198,12 +222,32 @@ final class ProviderSetupModel: ObservableObject {
 
     /// Saves the choice. Returns false if there's nothing to save.
     func finish() {
-        guard let p = selection else { return }
+        guard let p = effective ?? selection else { return }
         let s = Settings.shared
         s.provider = p
         if p.isACP { s.model = model }
         s.providerSetupDone = true
         AIStatus.shared.refresh(full: true)
+    }
+
+    /// "Use …": save the choice and show the finished screen.
+    func complete() {
+        finish()
+        withAnimation(.snappy(duration: 0.3)) { step = .done }
+    }
+
+    /// Where the step indicator is: 0 choose, 1 install, 2 connect, 3 done.
+    var progress: (current: Int, completed: Int) {
+        switch step {
+        case .choose: return (0, 0)
+        case .done: return (3, 4)
+        case .connect:
+            switch phase {
+            case .installing, .missingCLI, .missingRunner: return (1, 1)
+            case .ready: return (3, 3)
+            default: return (2, 2)
+            }
+        }
     }
 
     var isReady: Bool { if case .ready = phase { return true } else { return false } }
@@ -229,9 +273,11 @@ struct ProviderSetupView: View {
         Group {
             switch model.step {
             case .choose: ProviderChooser(model: model, registry: registry, onSkip: skip)
-            case .connect: ProviderConnect(model: model, onDone: { model.finish(); onDone() })
+            case .connect: ProviderConnect(model: model, onDone: model.complete)
+            case .done: ProviderDone(model: model, onClose: onDone)
             }
         }
+        .animation(.snappy(duration: 0.3), value: model.step)
         .frame(width: 600, height: 640)
         .onAppear {
             model.refreshInstalled(registry.agents)
@@ -416,20 +462,26 @@ private struct ProviderConnect: View {
         let p = model.selection ?? .claude
         let agent = p.acpAgent
         VStack(spacing: 0) {
-            HStack {
-                Button { model.back() } label: { Label("All Agents", systemImage: "chevron.left") }
-                    .buttonStyle(.borderless)
-                Spacer()
+            ZStack {
+                SetupSteps(progress: model.progress)
+                HStack {
+                    Button { model.back() } label: { Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)) }
+                        .buttonStyle(.borderless)
+                        .help("All agents")
+                    Spacer()
+                }
             }
             .padding(.horizontal, 18)
-            .padding(.top, 16)
+            .padding(.top, 18)
 
             Spacer(minLength: 0)
             VStack(spacing: 10) {
-                ProviderIconTile(provider: p, size: 72)
-                    .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                ProviderIconTile(provider: p, size: 80)
+                    .shadow(color: (ProviderBrand.color(p.iconID)?.tint ?? .black).opacity(0.35), radius: 20, y: 6)
                 Text(p.name).font(.title.weight(.semibold))
-                Text(agent?.description ?? ProviderSetupModel.builtInDescription(p))
+                Text(agent?.description ?? (model.effective?.isACP == true
+                    ? "There's no \(p.binaryName) CLI on this Mac, so QuickSnap sets up its own copy. It uses your \(p == .claude ? "Claude" : "ChatGPT") account."
+                    : ProviderSetupModel.builtInDescription(p)))
                     .font(.callout).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -476,7 +528,7 @@ private struct ProviderConnect: View {
             switch model.phase {
             case .idle, .connecting:
                 StatusRow(state: .working, title: "Connecting to \(p.name)…",
-                          detail: agent.map { ACPInstaller.runner($0) != nil ? "The first start can take a minute while \(ACPInstaller.runner($0)!) fetches it." : "Starting the agent and checking your sign-in." } ?? "Checking the \(p.binaryName) CLI.")
+                          detail: (agent ?? model.effective?.acpAgent).map { ACPInstaller.runner($0) != nil ? "The first start can take a minute while \(ACPInstaller.runner($0)!) fetches it." : "Starting the agent and checking your sign-in." } ?? "Checking the \(p.binaryName) CLI.")
             case .installing(let f):
                 StatusRow(state: .working, title: "Downloading \(p.name)…",
                           detail: agent.flatMap { if case .binary(let t) = $0.method, t.sha256 != nil { return true } else { return nil } } != nil
@@ -485,7 +537,7 @@ private struct ProviderConnect: View {
                 ProgressView(value: f ?? 0).progressViewStyle(.linear).opacity(f == nil ? 0.4 : 1)
             case .ready(let detail):
                 StatusRow(state: .done, title: "\(p.name) is ready", detail: detail)
-                if p.isACP { modelPicker }
+                if (model.effective ?? p).isACP { modelPicker }
             case .needsAuth(let methods):
                 StatusRow(state: .attention, title: "Sign in to \(p.name)",
                           detail: "QuickSnap uses your own \(p.name) account. Pick how to sign in:")
@@ -611,5 +663,147 @@ private struct StatusRow: View {
                     .textSelection(.enabled)
             }
         }
+    }
+}
+
+// MARK: Step indicator
+
+/// Choose → Install → Connect → Done, as dots joined by lines.
+private struct SetupSteps: View {
+    let progress: (current: Int, completed: Int)
+    private let titles = ["Choose", "Install", "Connect", "Done"]
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(titles.indices, id: \.self) { i in
+                VStack(spacing: 5) {
+                    ZStack {
+                        Circle()
+                            .fill(i < progress.completed ? AnyShapeStyle(Color.accentColor)
+                                  : i == progress.current ? AnyShapeStyle(Color.accentColor.opacity(0.18)) : AnyShapeStyle(.primary.opacity(0.08)))
+                        if i < progress.completed {
+                            Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.white)
+                        } else if i == progress.current {
+                            Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                        }
+                    }
+                    .frame(width: 16, height: 16)
+                    Text(titles[i])
+                        .font(.caption2.weight(i == progress.current ? .semibold : .regular))
+                        .foregroundStyle(i <= progress.current ? .primary : .secondary)
+                }
+                .frame(width: 58)
+                if i < titles.count - 1 {
+                    Rectangle()
+                        .fill(i < progress.completed ? Color.accentColor : Color.primary.opacity(0.12))
+                        .frame(width: 34, height: 1.5)
+                        .padding(.top, 7)
+                }
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: progress.current)
+        .animation(.snappy(duration: 0.25), value: progress.completed)
+    }
+}
+
+// MARK: Step 3: done
+
+private struct ProviderDone: View {
+    @ObservedObject var model: ProviderSetupModel
+    @ObservedObject private var settings = Settings.shared
+    var onClose: () -> Void
+    @State private var appeared = false
+
+    var body: some View {
+        let p = model.selection ?? settings.provider
+        VStack(spacing: 0) {
+            SetupSteps(progress: model.progress)
+                .padding(.top, 18)
+
+            Spacer(minLength: 0)
+            ZStack(alignment: .bottomTrailing) {
+                ProviderIconTile(provider: p, size: 88)
+                    .shadow(color: (ProviderBrand.color(p.iconID)?.tint ?? .black).opacity(0.35), radius: 22, y: 6)
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 30))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, .green)
+                    .background(Circle().fill(.background).padding(2))
+                    .offset(x: 10, y: 10)
+                    .scaleEffect(appeared ? 1 : 0.3)
+                    .opacity(appeared ? 1 : 0)
+            }
+            Text("You're all set").font(.largeTitle.weight(.semibold)).padding(.top, 22)
+            Text("AI edits now run through \(p.name), with your own account.")
+                .font(.title3).foregroundStyle(.secondary)
+                .padding(.top, 4)
+
+            VStack(alignment: .leading, spacing: 0) {
+                tip(number: 1, title: "Take a screenshot", detail: "Tap \(settings.trigger.short). Hold them to record instead.") {
+                    HStack(spacing: 4) { ForEach(0..<2, id: \.self) { _ in Keycap(settings.trigger == .bothShift ? "⇧" : "⌘") } }
+                }
+                Divider().padding(.leading, 52)
+                tip(number: 2, title: "Describe an edit", detail: "Type it under the preview and press Return.") {
+                    HStack(spacing: 7) {
+                        AIOrb(active: false, size: 13)
+                        Text("Blur the email addresses").foregroundStyle(.secondary)
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.primary.opacity(0.1)))
+                }
+            }
+            .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.08)))
+            .padding(.horizontal, 44)
+            .padding(.top, 30)
+
+            Spacer(minLength: 0)
+            Spacer(minLength: 0)
+            Divider()
+            HStack {
+                Text("Change this anytime in Settings → AI edits.").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Done", action: onClose).keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+        }
+        .onAppear { withAnimation(.spring(response: 0.45, dampingFraction: 0.6).delay(0.15)) { appeared = true } }
+    }
+
+    private func tip<Trailing: View>(number: Int, title: String, detail: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: 12) {
+            Text("\(number)")
+                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 24, height: 24)
+                .background(Color.accentColor.opacity(0.15), in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).fontWeight(.medium)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+}
+
+private struct Keycap: View {
+    let symbol: String
+    init(_ symbol: String) { self.symbol = symbol }
+    var body: some View {
+        Text(symbol)
+            .font(.system(size: 13, weight: .medium))
+            .frame(width: 28, height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.background.opacity(0.8))
+                    .shadow(color: .black.opacity(0.25), radius: 0, y: 1)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(.primary.opacity(0.15)))
     }
 }

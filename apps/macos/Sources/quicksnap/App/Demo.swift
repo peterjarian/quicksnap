@@ -7,7 +7,95 @@ import AppKit
 enum Demo {
     /// Demo windows open behind everything and never activate the app, so screenshots
     /// can be taken while someone keeps working.
-    static let inBackground = request != nil
+    static let inBackground = request != nil || flowRequest != nil
+
+    /// `quicksnap --demo-flow <out-dir> <sample.png>`: runs the real first-time setup for Claude Code
+    /// as if its CLI weren't installed (so QuickSnap downloads Claude Agent), screenshots each step
+    /// as it happens, then makes a real first edit. The user's settings are restored afterwards.
+    static var flowRequest: (out: URL, image: URL)? {
+        let a = CommandLine.arguments
+        guard a.count >= 4, a[1] == "--demo-flow" else { return nil }
+        return (URL(fileURLWithPath: a[2], isDirectory: true), URL(fileURLWithPath: a[3]))
+    }
+
+    static func runFlow(_ app: AppDelegate, out: URL, image: URL) {
+        guard let src = CGImageSourceCreateWithURL(image as CFURL, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { print("can't read \(image.path)"); exit(1) }
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let s = Settings.shared
+        let saved = (s.provider, s.acpModels, s.providerSetupDone)
+        func restore() {
+            s.provider = saved.0
+            s.acpModels = saved.1
+            s.providerSetupDone = saved.2
+        }
+        func snap(_ n: Int, _ w: Int, _ name: String) { shoot(w, "\(n)-\(name)", in: out) }
+
+        Task {
+            try? await Task.sleep(for: .milliseconds(600)) // let launch finish before ordering windows in
+            if let agent = ACPRegistry.lookup("claude-acp") { ACPInstaller.uninstall(agent) } // show a real download
+            let model = ProviderSetupModel(selection: .claude)
+            model.pretendCLIMissing = true
+            let w = app.showWindow("setup", title: "Set Up AI Edits", view: ProviderSetupView(model: model, onDone: {}))
+            w.sharingType = .readOnly
+            try? await Task.sleep(for: .milliseconds(1500))
+            snap(1, w.windowNumber, "choose")
+
+            model.connect()
+            var shotDownload = false, shotConnect = false
+            let deadline = Date().addingTimeInterval(300)
+            loop: while Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(100))
+                switch model.phase {
+                case .installing(let f) where !shotDownload && (f ?? 0) > 0.4:
+                    shotDownload = true
+                    snap(2, w.windowNumber, "downloading")
+                case .connecting where shotDownload && !shotConnect:
+                    shotConnect = true
+                    try? await Task.sleep(for: .milliseconds(400))
+                    snap(3, w.windowNumber, "connecting")
+                case .ready:
+                    try? await Task.sleep(for: .milliseconds(600))
+                    break loop
+                case .failed(let m), .missingRunner(let m):
+                    snap(9, w.windowNumber, "failed"); print("failed:", m); restore(); exit(1)
+                case .needsAuth:
+                    snap(9, w.windowNumber, "needs-sign-in"); print("needs sign-in"); restore(); exit(1)
+                default: break
+                }
+            }
+            model.model = "haiku"
+            try? await Task.sleep(for: .milliseconds(300))
+            snap(4, w.windowNumber, "ready")
+
+            model.complete()
+            try? await Task.sleep(for: .milliseconds(1400))
+            snap(5, w.windowNumber, "done")
+            w.close()
+
+            // First real edit with the new provider.
+            AIStatus.shared.refresh(full: false)
+            try? await Task.sleep(for: .milliseconds(800))
+            let area = NSScreen.main?.visibleFrame ?? .zero
+            let session = CaptureSession(image: img, persist: false)
+            let c = app.present(session, area: area)
+            c.demo = true
+            session.prompt = "blur the email addresses"
+            try? await Task.sleep(for: .milliseconds(900))
+            snap(6, c.windowNumber, "first-edit-typing")
+            session.submitPrompt()
+            try? await Task.sleep(for: .milliseconds(2500))
+            snap(7, c.windowNumber, "first-edit-working")
+            while session.busy { try? await Task.sleep(for: .milliseconds(200)) }
+            try? await Task.sleep(for: .milliseconds(900))
+            snap(8, c.windowNumber, "first-edit-done")
+            print("message:", session.message ?? session.errorMessage ?? "-")
+            c.close()
+            restore()
+            print("done")
+            exit(0)
+        }
+    }
 
     static var request: (out: URL, image: URL)? {
         let a = CommandLine.arguments
@@ -146,13 +234,22 @@ enum Demo {
         try? await Task.sleep(for: .milliseconds(250))
     }
 
-    private static func shoot(_ windowNumber: Int, _ name: String) {
+    private static func shoot(_ windowNumber: Int, _ name: String, in dir: URL? = nil) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        let path = request!.out.appendingPathComponent("\(name).png").path
+        let path = (dir ?? request!.out).appendingPathComponent("\(name).png").path
         p.arguments = ["-x", "-o", "-l", String(windowNumber), path]
         try? p.run()
         p.waitUntilExit()
+        // A window that was just ordered in sometimes can't be captured yet; try again briefly.
+        for _ in 0..<8 where !FileManager.default.fileExists(atPath: path) {
+            Thread.sleep(forTimeInterval: 0.3)
+            let r = Process()
+            r.executableURL = p.executableURL
+            r.arguments = p.arguments
+            try? r.run()
+            r.waitUntilExit()
+        }
         print(path)
     }
 }

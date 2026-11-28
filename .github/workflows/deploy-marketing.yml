@@ -1,0 +1,69 @@
+name: Deploy marketing site
+
+# Vercel's Git auto-deploys are off (apps/marketing/vercel.json), so this workflow is the only
+# thing that ships the site. The Vercel project's Root Directory is apps/marketing; the CLI uploads
+# the repo root so the pnpm workspace and lockfile come along, and Vercel builds there.
+#
+# Once there is a release workflow, switch to t3code's split so the site never links to a release
+# that doesn't exist yet: build with `vercel deploy --prod --skip-domain` while the release builds,
+# then `vercel promote <deployment-url>` after the GitHub Release is published.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/marketing/**
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/deploy-marketing.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancel a deploy halfway; queue the next one behind it.
+concurrency:
+  group: deploy-marketing
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Deploy
+        shell: bash
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${VERCEL_TOKEN:-}" || -z "${VERCEL_ORG_ID:-}" || -z "${VERCEL_PROJECT_ID:-}" ]]; then
+            echo "Missing one or more required Vercel secrets: VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID." >&2
+            exit 1
+          fi
+
+          deployment_output="$(
+            npx --yes vercel@53.1.1 deploy \
+              --prod \
+              --archive=tgz \
+              --yes \
+              --token "$VERCEL_TOKEN"
+          )"
+          printf '%s\n' "$deployment_output"
+          # Vercel can print warnings to stdout before the deployment URL.
+          deployment_url="$(printf '%s\n' "$deployment_output" | grep -E '^https://[[:alnum:].-]+\.vercel\.app$' || true)"
+          if [[ -z "$deployment_url" || "$deployment_url" == *$'\n'* ]]; then
+            echo "Could not find exactly one deployment URL in the Vercel output." >&2
+            exit 1
+          fi
+          echo "Deployed $deployment_url."
+          echo "Deployed [$deployment_url]($deployment_url)." >> "$GITHUB_STEP_SUMMARY"

@@ -30,8 +30,6 @@ apps/macos/scripts/build.sh --install --run
 
 For AI edits, also install ffmpeg (`brew install ffmpeg`). QuickSnap walks you through picking an agent the first time.
 
-Want to help out? See [CONTRIBUTING.md](CONTRIBUTING.md).
-
 ## License
 
 [MIT](LICENSE)

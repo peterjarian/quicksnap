@@ -23,8 +23,9 @@ enum Demo {
               let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { print("can't read \(image.path)"); exit(1) }
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let s = Settings.shared
-        let saved = (s.provider, s.acpModels, s.providerSetupDone)
+        let saved = (s.provider, s.acpModels, s.providerSetupDone, s.welcomeSeen)
         func restore() {
+            s.welcomeSeen = saved.3
             s.provider = saved.0
             s.acpModels = saved.1
             s.providerSetupDone = saved.2
@@ -34,11 +35,23 @@ enum Demo {
         Task {
             try? await Task.sleep(for: .milliseconds(600)) // let launch finish before ordering windows in
             if let agent = ACPRegistry.lookup("claude-acp") { ACPInstaller.uninstall(agent) } // show a real download
-            let model = ProviderSetupModel(selection: .claude)
+            let onboarding = OnboardingModel()
+            onboarding.page = .welcome
+            let model = onboarding.setup
             model.pretendCLIMissing = true
-            let w = app.showWindow("setup", title: "Set Up AI Edits", view: ProviderSetupView(model: model, onDone: {}))
+            let w = app.showOnboarding(onboarding)
             w.sharingType = .readOnly
             try? await Task.sleep(for: .milliseconds(1500))
+            snap(0, w.windowNumber, "welcome")
+            onboarding.demoPermissionsMissing = true
+            onboarding.page = .permissions
+            try? await Task.sleep(for: .milliseconds(900))
+            snap(0, w.windowNumber, "permissions-new-user")
+            onboarding.demoPermissionsMissing = false
+            try? await Task.sleep(for: .milliseconds(1500))
+            snap(0, w.windowNumber, "permissions-allowed")
+            onboarding.page = .ai
+            try? await Task.sleep(for: .milliseconds(1200))
             snap(1, w.windowNumber, "choose")
 
             model.connect()
@@ -57,7 +70,8 @@ enum Demo {
                 case .ready:
                     try? await Task.sleep(for: .milliseconds(600))
                     break loop
-                case .failed(let m), .missingRunner(let m):
+                case .failed(let m), .missingRunner(let m), .installFailed(let m):
+                    try? await Task.sleep(for: .milliseconds(600))
                     snap(9, w.windowNumber, "failed"); print("failed:", m); restore(); exit(1)
                 case .needsAuth:
                     snap(9, w.windowNumber, "needs-sign-in"); print("needs sign-in"); restore(); exit(1)

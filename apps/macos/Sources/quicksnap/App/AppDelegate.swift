@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startHotkey()
         AIEditor.prepare()
         AIStatus.shared.refresh(full: false)
-        if !Permissions.allGranted { showPermissions() } else if !settings.providerSetupDone { showProviderSetup() }
+        if !settings.providerSetupDone { showOnboarding() } else if !Permissions.allGranted { showPermissions() }
     }
 
     private func startHotkey() {
@@ -246,11 +246,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func showPermissions() {
         showWindow("permissions", title: "QuickSnap Permissions", view: PermissionsView(onDone: { [weak self] in
             self?.windows["permissions"]?.close()
-            if self?.settings.providerSetupDone == false { self?.showProviderSetup() }
         }))
     }
 
     @objc func showProviderSetupFromMenu() { showProviderSetup() }
+
+    /// First run: Welcome → Permissions → AI setup, in one window.
+    @discardableResult
+    func showOnboarding(_ model: OnboardingModel? = nil) -> NSWindow {
+        let model = model ?? OnboardingModel()
+        return showWindow("onboarding", title: "Welcome to QuickSnap", view: OnboardingView(model: model, onFinish: { [weak self] in
+            self?.windows["onboarding"]?.close()
+        }))
+    }
 
     /// The AI provider setup. `connecting` jumps straight to installing / signing in to that provider.
     @discardableResult

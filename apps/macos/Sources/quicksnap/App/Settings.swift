@@ -158,6 +158,8 @@ final class Settings: ObservableObject {
     @Published var codexPath: String { didSet { d.set(codexPath, forKey: "codexPath") } }
     /// Where captures are saved; nil = ~/Pictures/QuickSnap.
     @Published var capturesPath: String? { didSet { d.set(capturesPath, forKey: "capturesPath") } }
+    /// The welcome page of the first-run onboarding was seen.
+    @Published var welcomeSeen: Bool { didSet { d.set(welcomeSeen, forKey: "welcomeSeen") } }
     /// The one-time AI provider setup has been completed (or skipped).
     @Published var providerSetupDone: Bool { didSet { d.set(providerSetupDone, forKey: "providerSetupDone") } }
     /// Models each ACP agent reported during setup, so Settings can offer them.
@@ -175,6 +177,7 @@ final class Settings: ObservableObject {
         codexPath = d.string(forKey: "codexPath") ?? ""
         capturesPath = d.string(forKey: "capturesPath")
         providerSetupDone = d.bool(forKey: "providerSetupDone")
+        welcomeSeen = d.bool(forKey: "welcomeSeen")
         acpModelCatalog = d.data(forKey: "acpModelCatalog")
             .flatMap { try? JSONDecoder().decode([String: [ACPSession.ModelOption]].self, from: $0) } ?? [:]
     }

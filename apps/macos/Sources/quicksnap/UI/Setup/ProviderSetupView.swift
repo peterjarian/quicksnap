@@ -20,6 +20,20 @@ final class ProviderSetupModel: ObservableObject {
         /// npx / uvx isn't on PATH.
         case missingRunner(String)
         case failed(String)
+        /// The download itself failed (offline, server error, bad checksum).
+        case installFailed(String)
+    }
+
+    /// Plain words for the errors people actually hit while downloading.
+    static func friendly(_ error: Error) -> String {
+        if let u = error as? URLError {
+            switch u.code {
+            case .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .networkConnectionLost, .cannotConnectToHost, .timedOut:
+                return "Your Mac seems to be offline. Check your internet connection, then try again."
+            default: break
+            }
+        }
+        return error.localizedDescription
     }
 
     @Published var step: Step = .choose
@@ -183,7 +197,7 @@ final class ProviderSetupModel: ObservableObject {
                     Task { @MainActor in if case .installing = self.phase { self.phase = .installing(f) } }
                 }
             } catch {
-                if !Task.isCancelled { phase = .failed(error.localizedDescription) }
+                if !Task.isCancelled { phase = .installFailed(Self.friendly(error)) }
                 return
             }
             installed.insert(.acp(id))
@@ -243,7 +257,7 @@ final class ProviderSetupModel: ObservableObject {
         case .done: return (3, 4)
         case .connect:
             switch phase {
-            case .installing, .missingCLI, .missingRunner: return (1, 1)
+            case .installing, .installFailed, .missingCLI, .missingRunner: return (1, 1)
             case .ready: return (3, 3)
             default: return (2, 2)
             }
@@ -590,6 +604,9 @@ private struct ProviderConnect: View {
                 }
             case .failed(let message):
                 StatusRow(state: .failed, title: "Couldn't connect to \(p.name)", detail: message)
+                HStack { Spacer(); Button("Try Again") { model.retry() } }
+            case .installFailed(let message):
+                StatusRow(state: .failed, title: "Couldn't download \(p.name)", detail: message)
                 HStack { Spacer(); Button("Try Again") { model.retry() } }
             }
         }

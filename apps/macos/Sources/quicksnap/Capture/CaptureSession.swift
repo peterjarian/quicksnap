@@ -39,8 +39,6 @@ final class CaptureSession: ObservableObject {
     private var videoDuration: Double = 0
     private var lastInstruction = ""
     var lastInstructionText: String { lastInstruction }
-    /// Demo sessions (for screenshots) never write files or touch the clipboard.
-    private var persists = true
     private let settings = Settings.shared
 
     /// Bumped whenever the content is replaced, so views (like the video player) reload.
@@ -50,9 +48,8 @@ final class CaptureSession: ObservableObject {
     var isVideo: Bool { if case .video = content { return true } else { return false } }
     var canUndo: Bool { !history.isEmpty && !busy }
 
-    init(image: CGImage, persist: Bool = true) {
+    init(image: CGImage) {
         phase = .ready
-        persists = persist
         fileURL = Self.newFileURL(kind: "Screenshot", ext: "png")
         // Show the preview right away; encoding and saving follow.
         preview = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
@@ -64,14 +61,6 @@ final class CaptureSession: ObservableObject {
     init(holdingSince since: Date) {
         phase = .holding(since: since)
         fileURL = Self.newFileURL(kind: "Recording", ext: "mp4")
-    }
-
-    /// For `--demo`: shows an existing video without copying it anywhere.
-    init(demoVideo url: URL) {
-        phase = .ready
-        persists = false
-        fileURL = url
-        Task { await self.set(.video(url), recordHistory: false) }
     }
 
     init(recordingTo url: URL) {
@@ -110,16 +99,6 @@ final class CaptureSession: ObservableObject {
         lastError = nil
     }
 
-    /// For `--demo` screenshots.
-    func setDemoState(prompt: String = "", busy: Bool = false, message: String? = nil, error: Error? = nil, edited: Bool = false) {
-        self.prompt = prompt
-        self.busy = busy
-        self.message = message
-        self.errorMessage = error?.localizedDescription
-        self.lastError = error
-        if edited { history.append(content!) }
-    }
-
     /// Replaces the content, writes it to disk and copies it to the clipboard.
     private func set(_ new: Content, recordHistory: Bool) async {
         if recordHistory, let content { history.append(content) }
@@ -131,7 +110,6 @@ final class CaptureSession: ObservableObject {
             previewCG = img
             preview = NSImage(cgImage: img, size: NSSize(width: img.width, height: img.height))
             info = "\(img.width)×\(img.height)"
-            guard persists else { copied = true; return }
             let url = fileURL
             let data = await Task.detached(priority: .userInitiated) { ImageOps.encode(img, as: .png) }.value
             guard let data, content.map(isSame(img)) == true else { return }
@@ -149,7 +127,7 @@ final class CaptureSession: ObservableObject {
             }
             previewCG = await VideoOps.frame(fileURL, at: 0)
             preview = previewCG.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
-            if persists { copyFile() } else { copied = true }
+            copyFile()
         }
     }
 
@@ -272,8 +250,11 @@ final class CaptureSession: ObservableObject {
     private func adopt(_ output: URL) async throws {
         switch content {
         case .image:
+            // Decode now: the edit's temporary folder is deleted right after this, and ImageIO
+            // otherwise reads the file lazily when the preview first draws.
+            let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
             guard let src = CGImageSourceCreateWithURL(output as CFURL, nil),
-                  let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw AIEditor.AIError.failed("Couldn't read the edited image.") }
+                  let img = CGImageSourceCreateImageAtIndex(src, 0, options) else { throw AIEditor.AIError.failed("Couldn't read the edited image.") }
             await set(.image(img), recordHistory: true)
         case .video(let url):
             let backup = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap/\(UUID().uuidString).mp4")

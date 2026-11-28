@@ -1,15 +1,17 @@
 import Foundation
 import ImageIO
 
-/// Turns a natural-language edit instruction into `EditOp`s by asking a small model
-/// through the user's own `claude` or `codex` CLI (their existing login, no API key).
+/// Runs a natural-language edit through the user's own `claude` / `codex` CLI or an ACP
+/// agent from the registry (their existing login, no API key), which edits with QuickSnap's MCP tools.
 enum AIEditor {
     enum AIError: LocalizedError {
         case cliNotFound(AIProvider), pathInvalid(String), notSignedIn(AIProvider), failed(String), badOutput(String), timedOut
         var errorDescription: String? {
             switch self {
+            case .cliNotFound(let p) where p.isACP: return "AI edits need \(p.name), which isn't set up yet."
             case .cliNotFound(let p): return "AI edits need \(p.name), which isn't installed."
             case .pathInvalid(let path): return "Nothing runnable at \(path)."
+            case .notSignedIn(let p) where p.isACP: return "\(p.name) isn't signed in. Open AI setup to sign in."
             case .notSignedIn(let p): return "\(p.name) isn't signed in. Run `\(p.binaryName)` in Terminal once to sign in."
             case .failed(let m): return m
             case .badOutput: return "The AI's answer didn't make sense. Try rephrasing."
@@ -33,7 +35,15 @@ enum AIEditor {
     /// Lets the model edit `input` (a .png or .mp4) through QuickSnap's own MCP tools,
     /// run by the user's `claude` or `codex` CLI.
     static func edit(instruction: String, input: URL, provider: AIProvider, model: String, pathOverride: String) async throws -> EditResult {
-        let binary = try resolveBinary(provider, override: pathOverride)
+        let binary: String
+        var acpAgent: ACPAgent?
+        if case .acp(let id) = provider {
+            guard let agent = ACPRegistry.lookup(id) else { throw AIError.cliNotFound(provider) }
+            acpAgent = agent
+            binary = try ACPInstaller.launch(for: agent).executable
+        } else {
+            binary = try resolveBinary(provider, override: pathOverride)
+        }
         let isVideo = input.pathExtension.lowercased() != "png"
         let dir = scratchDirectory()
         try FileManager.default.copyItem(at: input, to: dir.appendingPathComponent(isVideo ? "input.mp4" : "input.png"))
@@ -71,6 +81,10 @@ enum AIEditor {
         case .codex:
             finalText = try await runCodex(binary: binary, model: model, text: system + "\n\n" + description,
                                            jpegs: jpegs, server: server, dir: dir)
+        case .acp:
+            // ACP has no system prompt, so the instructions lead the user message.
+            finalText = try await ACPSession.edit(agent: acpAgent!, model: model,
+                                                  text: system + "\n\n" + description, jpegs: jpegs, server: server, dir: dir)
         }
         } catch {
             try? FileManager.default.removeItem(at: dir)
@@ -175,7 +189,7 @@ enum AIEditor {
     // MARK: Finding the CLIs
 
     /// Apps launched from Finder don't inherit the shell PATH, so read it from a login shell once.
-    private static let loginPATH: String = {
+    static let loginPATH: String = {
         let fallback = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.bun/bin", "~/.npm-global/bin",
                         "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
             .map { NSString(string: $0).expandingTildeInPath }.joined(separator: ":")
@@ -202,6 +216,11 @@ enum AIEditor {
     /// Call early (off the main thread) so the first edit doesn't wait on the login shell.
     static func prepare() {
         DispatchQueue.global(qos: .utility).async { _ = loginPATH }
+    }
+
+    /// Finds a program on the login shell's PATH.
+    static func which(_ name: String) -> String? {
+        loginPATH.split(separator: ":").map { "\($0)/\(name)" }.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     static func resolveBinary(_ provider: AIProvider, override: String) throws -> String {

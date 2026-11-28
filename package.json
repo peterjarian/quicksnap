@@ -1,0 +1,11 @@
+{
+  "name": "quicksnap",
+  "private": true,
+  "packageManager": "pnpm@10.34.9",
+  "scripts": {
+    "dev": "pnpm --filter marketing dev",
+    "build": "pnpm --filter marketing build",
+    "mac:build": "apps/macos/scripts/build.sh",
+    "mac:install": "apps/macos/scripts/build.sh --install --run"
+  }
+}

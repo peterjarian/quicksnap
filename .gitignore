@@ -1,5 +1,15 @@
+# macOS app
 .build/
-/build
 .swiftpm/
 *.xcodeproj/xcuserdata/
+build
 build.noindex/
+
+# JS
+node_modules/
+dist/
+.astro/
+.env*
+!.env.example
+
+.DS_Store

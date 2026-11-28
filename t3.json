@@ -1,4 +1,4 @@
 {
   "$schema": "https://t3.codes/schema/t3.json",
-  "iconPath": "Resources/AppIcon.png"
+  "iconPath": "apps/macos/Resources/AppIcon.png"
 }

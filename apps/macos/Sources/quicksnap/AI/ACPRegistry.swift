@@ -131,7 +131,7 @@ final class ACPRegistry: ObservableObject {
         }
         return try JSONDecoder().decode(File.self, from: data).agents
             .compactMap(\.agent)
-            .filter { $0.method != nil }
+            .filter { $0.method != nil && ACPInstaller.isSafeComponent($0.id) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
@@ -161,6 +161,7 @@ final class ProviderIcons: ObservableObject {
     /// `id` is a registry id; `remote` is the registry's icon URL, if any.
     func image(_ id: String, remote: String? = nil) -> NSImage? {
         if let img = images[id] { return img }
+        guard ACPInstaller.isSafeComponent(id) else { return nil } // ids become file names below
         let bundled = Bundle.main.url(forResource: id, withExtension: "svg", subdirectory: "ProviderIcons")
         let cached = Self.cacheDir.appendingPathComponent("\(id).svg")
         for url in [bundled, cached].compactMap({ $0 }) {

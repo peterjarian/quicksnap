@@ -47,7 +47,7 @@ final class AIStatus: ObservableObject {
             Task {
                 let next: State = await Task.detached {
                     guard let agent = ACPRegistry.lookup(id), let launch = try? ACPInstaller.launch(for: agent) else { return .missing }
-                    return .ready(path: launch.executable, version: "v\(agent.version)")
+                    return .ready(path: launch.executable, version: "v\(launch.version ?? agent.version)")
                 }.value
                 guard gen == generation else { return }
                 generation += 1

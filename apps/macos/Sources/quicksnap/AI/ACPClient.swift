@@ -7,6 +7,8 @@ struct ACPLaunch {
     var executable: String
     var args: [String]
     var env: [String: String]
+    /// The installed version, for binary agents (may be older than the registry's).
+    var version: String?
 }
 
 // MARK: Installing and launching registry agents
@@ -79,7 +81,7 @@ enum ACPInstaller {
                 guard let data = try? Data(contentsOf: dir.appendingPathComponent(".quicksnap-launch.json")),
                       let info = try? JSONDecoder().decode(Installed.self, from: data),
                       let bin = command(info.cmd, in: dir), fm.isExecutableFile(atPath: bin.path) else { continue }
-                return ACPLaunch(executable: bin.path, args: info.args, env: info.env)
+                return ACPLaunch(executable: bin.path, args: info.args, env: info.env, version: dir.lastPathComponent)
             }
             throw AIEditor.AIError.cliNotFound(.acp(a.id))
         case .npx(let p):
@@ -130,10 +132,12 @@ enum ACPInstaller {
             try fm.moveItem(at: archive, to: target)
         }
 
-        guard let bin = command(t.cmd, in: out), fm.fileExists(atPath: bin.path) else {
+        var isDir: ObjCBool = false
+        guard let bin = command(t.cmd, in: out), fm.fileExists(atPath: bin.resolvingSymlinksInPath().path, isDirectory: &isDir), !isDir.boolValue else {
             throw AIEditor.AIError.failed("\(a.name)'s download doesn't contain \(t.cmd).")
         }
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        guard fm.isExecutableFile(atPath: bin.path) else { throw AIEditor.AIError.failed("\(a.name)'s download doesn't contain a program at \(t.cmd).") }
         let info = Installed(cmd: t.cmd, args: t.args ?? [], env: t.env ?? [:])
         try JSONEncoder().encode(info).write(to: out.appendingPathComponent(".quicksnap-launch.json"))
         try Task.checkCancellation()
@@ -273,7 +277,14 @@ final class ACPConnection: @unchecked Sendable {
                 if self.stderrTail.count > 8192 { self.stderrTail = self.stderrTail.suffix(4096) }
             }
         }
-        process.terminationHandler = { [weak self] p in self?.shutDown("exited (code \(p.terminationStatus))") }
+        process.terminationHandler = { [weak self] p in
+            // Handle replies it wrote just before exiting, then fail whatever is still waiting.
+            guard let self else { return }
+            let out = self.output.fileHandleForReading
+            out.readabilityHandler = nil
+            if let rest = try? out.readToEnd(), !rest.isEmpty { self.received(rest) }
+            self.shutDown("exited (code \(p.terminationStatus))")
+        }
         do { try process.run() } catch {
             throw AIEditor.AIError.failed("Couldn't start \(launch.executable): \(error.localizedDescription)")
         }
@@ -312,8 +323,8 @@ final class ACPConnection: @unchecked Sendable {
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
                     self?.resolve(id, .failure(Timeout()))
                 }
-                if Task.isCancelled { resolve(id, .failure(CancellationError())) }
-                send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+                if Task.isCancelled { resolve(id, .failure(CancellationError())); return }
+                send(["jsonrpc": "2.0", "id": id, "method": method, "params": params], request: id)
             }
         } onCancel: {
             resolve(id, .failure(CancellationError()))
@@ -324,11 +335,15 @@ final class ACPConnection: @unchecked Sendable {
         send(["jsonrpc": "2.0", "method": method, "params": params])
     }
 
-    private func send(_ obj: [String: Any]) {
+    /// `request`: the id of a request; it's dropped if it was cancelled or timed out before its turn.
+    private func send(_ obj: [String: Any], request: Int? = nil) {
         guard var data = try? JSONSerialization.data(withJSONObject: obj) else { return }
         data.append(0x0A)
         let handle = input.fileHandleForWriting
-        writer.async { try? handle.write(contentsOf: data) } // SIGPIPE is ignored app-wide (main.swift)
+        writer.async { [weak self] in
+            if let request, self?.lock.withLock({ self?.pending[request] == nil }) ?? true { return }
+            try? handle.write(contentsOf: data) // SIGPIPE is ignored app-wide (main.swift)
+        }
     }
 
     private func resolve(_ id: Int, _ result: Result<[String: Any], Error>) {
@@ -504,6 +519,7 @@ enum ACPSession {
     /// methods let the agent run its own flow (usually a browser) and return when it's done.
     static func authenticate(_ agent: ACPAgent, _ method: AuthMethod) async throws {
         let launch = try ACPInstaller.launch(for: agent)
+        try Task.checkCancellation()
         if method.type == "terminal" {
             try openInTerminal(launch: launch, args: method.args, env: method.env, title: agent.name)
             return
@@ -516,25 +532,35 @@ enum ACPSession {
         _ = try await conn.request("authenticate", ["methodId": method.id], timeout: 600)
     }
 
-    /// Terminal auth: run the agent with the method's args (replacing the default ones) in Terminal.
+    /// Terminal auth, per the ACP spec: the agent's usual command with the method's args
+    /// appended and its env applied, run interactively in Terminal. The exit status is shown.
     private static func openInTerminal(launch: ACPLaunch, args: [String], env: [String: String], title: String) throws {
         func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        // Package agents keep the package name; only the agent's own default args are replaced.
-        var base = [launch.executable]
-        if launch.executable.hasSuffix("/npx") { base += Array(launch.args.prefix(2)) }
-        if launch.executable.hasSuffix("/uvx") { base += Array(launch.args.prefix(1)) }
-        // Variable names come from the agent: only plain identifiers go into the script.
+        // Variable names come from the agent: only plain identifiers, and never ones that
+        // change which program runs, what it loads or which certificates it trusts.
         let validName = try NSRegularExpression(pattern: "^[A-Za-z_][A-Za-z0-9_]*$")
+        let risky = ["PATH", "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME", "SSL_CERT_FILE", "SSL_CERT_DIR",
+                     "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                     "http_proxy", "https_proxy", "all_proxy"]
         let exports = (launch.env.merging(env) { $1 })
-            .filter { validName.firstMatch(in: $0.key, range: NSRange($0.key.startIndex..., in: $0.key)) != nil }
+            .filter { k, _ in
+                validName.firstMatch(in: k, range: NSRange(k.startIndex..., in: k)) != nil
+                    && !risky.contains(k) && !k.hasPrefix("DYLD_") && !k.hasPrefix("LD_")
+            }
+            .sorted { $0.key < $1.key }
             .map { "export \($0.key)=\(q($0.value))" }
-        let banner = "Signing in to \(title) for QuickSnap. Return to QuickSnap when you're done."
+        let command = ([launch.executable] + launch.args + args).map(q).joined(separator: " ")
+        let banner = "Signing in to \(title) for QuickSnap. When it's done, return to QuickSnap and press Check Again."
         let script = """
         #!/bin/zsh -l
         clear
         printf '%s\\n\\n' \(q(banner))
+        printf 'Running: %s\\n\\n' \(q(command))
         \(exports.joined(separator: "\n"))
-        \((base + args).map(q).joined(separator: " "))
+        \(command)
+        status=$?
+        echo
+        if [ $status -eq 0 ]; then echo "Signed in. You can close this window."; else echo "Sign-in didn't finish (exit $status)."; fi
         """
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap-signin-\(UUID().uuidString.prefix(8)).command")
         try script.write(to: url, atomically: true, encoding: .utf8)
@@ -576,9 +602,12 @@ enum ACPSession {
             guard let sessionID = session["sessionId"] as? String else { throw AIEditor.AIError.failed("\(agent.name) didn't start a session.") }
 
             let m = models(session)
-            if !model.isEmpty, model != m.current, m.configID != nil || !m.options.isEmpty {
+            if !model.isEmpty, model != m.current {
                 // An explicit model choice must take effect; don't quietly edit with another one.
                 let pick = "Pick another model in Settings → AI edits."
+                if m.configID == nil && m.options.isEmpty {
+                    throw AIEditor.AIError.failed("\(agent.name) doesn't let QuickSnap choose a model. Set the model to Agent default in Settings → AI edits.")
+                }
                 if !m.options.isEmpty, !m.options.contains(where: { $0.id == model }) {
                     throw AIEditor.AIError.failed("\(agent.name) doesn't offer “\(model)” anymore. \(pick)")
                 }
@@ -629,26 +658,30 @@ enum ACPSession {
     }
 
     private static let ourTools = Set((MCPServer.imageTools + MCPServer.videoTools).compactMap { $0["name"] as? String })
-    /// "mcp__quicksnap__blur", "quicksnap: blur", "quicksnap.blur", "quicksnap/blur"…
-    private static let toolPattern = try! NSRegularExpression(pattern: "(?:^|[^a-z0-9])quicksnap(?:__|[.:/ ]+)([a-z_]+)", options: [.caseInsensitive])
+    /// A whole tool identity, nothing else around it: "mcp__quicksnap__blur", "quicksnap__blur",
+    /// "quicksnap: blur", "quicksnap.blur", "quicksnap/blur".
+    private static let toolPattern = try! NSRegularExpression(pattern: "^(?:mcp__)?quicksnap(?:__|\\.|/|: ?)([a-z_]+)$")
 
-    /// Whether a permission request is for one of QuickSnap's own MCP tools. Only the tool's
-    /// name and title count: paths and arguments (the edit folder contains "quicksnap") don't.
+    private static func ourIdentity(_ s: String) -> Bool {
+        let s = s.trimmingCharacters(in: .whitespaces)
+        guard let m = toolPattern.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+              let r = Range(m.range(at: 1), in: s) else { return false }
+        return ourTools.contains(String(s[r]))
+    }
+
+    /// Whether a permission request is for one of QuickSnap's own MCP tools. Identities must
+    /// match exactly (a path that happens to contain "quicksnap/crop" doesn't count), and every
+    /// explicit tool name the agent gives must agree.
     static func isQuickSnapTool(_ call: [String: Any]) -> Bool {
-        // QuickSnap's tools never edit files, run commands or fetch, whatever their title says.
+        // QuickSnap's tools never edit files, run commands or fetch, whatever they're called.
         if ["edit", "delete", "move", "execute", "fetch"].contains(call["kind"] as? String ?? "") { return false }
-        var names = [call["title"], call["name"], call["toolName"]].compactMap { $0 as? String }
-        if let meta = call["_meta"] as? [String: Any] {
-            for v in meta.values {
-                if let s = v as? String { names.append(s) }
-                if let d = v as? [String: Any] { names += ["toolName", "name", "title"].compactMap { d[$0] as? String } }
-            }
+        var names = [call["name"], call["toolName"]].compactMap { $0 as? String }
+        for case let d as [String: Any] in (call["_meta"] as? [String: Any] ?? [:]).values {
+            names += ["toolName", "name"].compactMap { d[$0] as? String }
         }
-        return names.contains { name in
-            toolPattern.matches(in: name, range: NSRange(name.startIndex..., in: name)).contains { m in
-                Range(m.range(at: 1), in: name).map { ourTools.contains(name[$0].lowercased()) } ?? false
-            }
-        }
+        if !names.isEmpty { return names.allSatisfy(ourIdentity) }
+        // No explicit name: fall back to the title, which then has to be exactly one of ours.
+        return (call["title"] as? String).map(ourIdentity) ?? false
     }
 
     /// Allow QuickSnap's own tools, once. Everything else is refused: the agent has no business
@@ -660,7 +693,7 @@ enum ACPSession {
             for k in kinds { if let o = options.first(where: { $0["kind"] as? String == k }) { return o["optionId"] as? String } }
             return nil
         }
-        let id = isQuickSnapTool(call) ? pick(["allow_once", "allow_always"]) : pick(["reject_once", "reject_always"])
+        let id = isQuickSnapTool(call) ? pick(["allow_once"]) : pick(["reject_once", "reject_always"])
         guard let id else { return ["outcome": "cancelled"] }
         return ["outcome": "selected", "optionId": id]
     }

@@ -222,6 +222,14 @@ final class Settings: ObservableObject {
         }
     }
 
+    func setPathOverride(_ path: String, for p: AIProvider) {
+        switch p {
+        case .claude: claudePath = path
+        case .codex: codexPath = path
+        case .acp: break
+        }
+    }
+
     func pathOverride(for p: AIProvider) -> String {
         switch p {
         case .claude: return claudePath

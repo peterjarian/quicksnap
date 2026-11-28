@@ -22,6 +22,8 @@ final class ProviderSetupModel: ObservableObject {
         case failed(String)
         /// The download itself failed (offline, server error, bad checksum).
         case installFailed(String)
+        /// A custom path for the built-in CLI (from Settings) points at nothing runnable.
+        case badPath(String)
     }
 
     /// Plain words for the errors people actually hit while downloading.
@@ -127,7 +129,10 @@ final class ProviderSetupModel: ObservableObject {
         work?.cancel()
         attempt += 1
         let a = attempt
-        work = Task { await Self.$currentAttempt.withValue(a) { await body() } }
+        work = Task {
+            guard !Task.isCancelled, self.attempt == a else { return } // cancelled before it began
+            await Self.$currentAttempt.withValue(a) { await body() }
+        }
     }
 
     func connect() {
@@ -156,6 +161,7 @@ final class ProviderSetupModel: ObservableObject {
     func retry() { if let p = selection { start { await self.run(p) } } }
 
     private func run(_ p: AIProvider) async {
+        guard isCurrent else { return }
         phase = .connecting
         guard case .acp(let id) = p else {
             let override = Settings.shared.pathOverride(for: p)
@@ -176,13 +182,14 @@ final class ProviderSetupModel: ObservableObject {
                 if let twin = p.acpTwin, let agent = ACPRegistry.lookup(twin),
                    ACPInstaller.runner(agent).map({ AIEditor.which($0) != nil }) ?? true {
                     effective = .acp(twin)
-                    // Start from the model saved for that version, if any.
-                    let saved = Settings.shared.model(for: .acp(twin))
-                    if !saved.isEmpty { model = saved }
+                    // Start from the model saved for that version, if one was ever saved
+                    // ("" is a real choice there: the agent's default).
+                    if let saved = Settings.shared.acpModels[twin] { model = saved }
                     await runACP(twin, shownAs: p)
                 } else {
                     phase = .missingCLI
                 }
+            case .failure(AIEditor.AIError.pathInvalid(let path)): phase = .badPath(path)
             case .failure(let e): phase = .failed(e.localizedDescription)
             }
             return
@@ -267,7 +274,7 @@ final class ProviderSetupModel: ObservableObject {
         case .done: return (3, 4)
         case .connect:
             switch phase {
-            case .installing, .installFailed, .missingCLI, .missingRunner: return (1, 1)
+            case .installing, .installFailed, .missingCLI, .missingRunner, .badPath: return (1, 1)
             case .ready: return (3, 3)
             default: return (2, 2)
             }
@@ -620,6 +627,14 @@ private struct ProviderConnect: View {
             case .failed(let message):
                 StatusRow(state: .failed, title: "Couldn't connect to \(p.name)", detail: message)
                 HStack { Spacer(); Button("Try Again") { model.retry() } }
+            case .badPath(let path):
+                StatusRow(state: .failed, title: "\(p.name) isn't at the path set in Settings",
+                          detail: NSString(string: path).abbreviatingWithTildeInPath)
+                HStack {
+                    Spacer()
+                    Button("Locate…") { locate(p) }
+                    Button("Use Default") { Settings.shared.setPathOverride("", for: p); model.retry() }
+                }
             case .installFailed(let message):
                 StatusRow(state: .failed, title: "Couldn't download \(p.name)", detail: message)
                 HStack { Spacer(); Button("Try Again") { model.retry() } }
@@ -630,6 +645,19 @@ private struct ProviderConnect: View {
         .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.08)))
         .animation(.snappy(duration: 0.2), value: model.phase)
+    }
+
+    private func locate(_ p: AIProvider) {
+        let panel = NSOpenPanel()
+        panel.message = "Choose the \(p.binaryName) program"
+        panel.canChooseDirectories = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = URL(fileURLWithPath: NSString(string: "~/.local/bin").expandingTildeInPath)
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            Settings.shared.setPathOverride(url.path, for: p)
+            model.retry()
+        }
     }
 
     private var modelPicker: some View {

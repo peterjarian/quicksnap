@@ -16,56 +16,6 @@ const agents = [
   { id: "opencode", name: "OpenCode" },
 ];
 
-const features = [
-  {
-    title: "Screenshot in one tap",
-    body: "Tap both ⌘ keys at once. The screenshot is saved and copied to your clipboard, ready to paste.",
-  },
-  {
-    title: "Screen recording, hands-free",
-    body: "Hold both ⌘ keys for a second to start recording your screen. Tap them again to stop.",
-  },
-  {
-    title: "Edit by describing it",
-    body: "Type “blur the email addresses”, “crop to the sidebar” or “trim the first 2 seconds”. No editor to open, no handles to drag.",
-  },
-  {
-    title: "Blur and redact sensitive info",
-    body: "On-device text and face detection (Apple Vision) finds exact boxes, so redactions land on the right pixels. Blur, redact or highlight, in recordings even for just part of the clip.",
-  },
-  {
-    title: "Arrows, labels and more",
-    body: "Point things out with arrows and labels, or rotate, resize, speed up and color-correct. Edits run locally with ffmpeg at full resolution.",
-  },
-  {
-    title: "Uses the AI you already have",
-    body: "Edits run through a coding agent you’re signed into: Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor, OpenCode and more. No API key, nothing extra to pay for.",
-  },
-];
-
-const faqs = [
-  {
-    q: "Is QuickSnap free?",
-    a: "Yes. QuickSnap is free and open source under the MIT license. The source code is on GitHub.",
-  },
-  {
-    q: "Which Macs does it run on?",
-    a: "Any Mac running macOS 15 (Sequoia) or later. It lives in the menu bar, so there’s no Dock icon or window to manage.",
-  },
-  {
-    q: "Do I need an OpenAI or Anthropic API key?",
-    a: "No. QuickSnap talks to an AI coding agent you’re already signed into, such as Claude Code, Codex or Gemini CLI, over the Agent Client Protocol. A one-time setup window installs and connects the agent for you. Screenshots and recordings work without any AI at all.",
-  },
-  {
-    q: "What happens to my screenshot when I edit it with AI?",
-    a: "The agent you picked looks at the image to decide where an edit goes. The pixel work itself (blurring, cropping, trimming) runs on your Mac with ffmpeg, at full resolution. The agent gets no shell access.",
-  },
-  {
-    q: "What permissions does QuickSnap need?",
-    a: "Input Monitoring, to notice the ⌘⌘ shortcut, and Screen Recording, to capture your screen. macOS asks for both on first launch.",
-  },
-];
-
 const jsonLd = {
   "@context": "https://schema.org",
   "@graph": [
@@ -159,35 +109,6 @@ const jsonLd = {
       </div>
     </section>
 
-    <section class="features wrap" aria-labelledby="features-title">
-      <h2 id="features-title">Capture, then just <em>say what to change.</em></h2>
-      <ul class="feature-grid">
-        {
-          features.map((f) => (
-            <li>
-              <h3>{f.title}</h3>
-              <p>{f.body}</p>
-            </li>
-          ))
-        }
-      </ul>
-    </section>
-
-    <section class="faq wrap" aria-labelledby="faq-title">
-      <h2 id="faq-title">Questions</h2>
-      <div class="faq-list">
-        {
-          faqs.map((f) => (
-            <details>
-              <summary>
-                <h3>{f.q}</h3>
-              </summary>
-              <p>{f.a}</p>
-            </details>
-          ))
-        }
-      </div>
-    </section>
   </main>
 
   <footer class="footer wrap">
@@ -401,92 +322,6 @@ const jsonLd = {
     mask: var(--icon) center / contain no-repeat;
   }
 
-  /* Features */
-  h2 {
-    font-size: clamp(2rem, 4.6vw, 3.2rem);
-    line-height: 1.05;
-    letter-spacing: -0.035em;
-    font-weight: 600;
-    margin: 0 auto 48px;
-    text-align: center;
-    text-wrap: balance;
-  }
-  .features {
-    padding-bottom: 112px;
-  }
-  .feature-grid {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
-  }
-  .feature-grid li {
-    padding: 26px 26px 28px;
-    border-radius: 20px;
-    background: var(--card);
-    border: 1px solid var(--line);
-  }
-  .feature-grid h3 {
-    margin: 0 0 8px;
-    font-size: 1.06rem;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-  }
-  .feature-grid p {
-    margin: 0;
-    color: var(--ink-2);
-    font-size: 0.97rem;
-  }
-
-  /* FAQ */
-  .faq {
-    padding-bottom: 112px;
-  }
-  .faq-list {
-    max-width: 760px;
-    margin: 0 auto;
-    border-top: 1px solid var(--line);
-  }
-  .faq details {
-    border-bottom: 1px solid var(--line);
-  }
-  .faq summary {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 20px 2px;
-    cursor: pointer;
-    list-style: none;
-  }
-  .faq summary::-webkit-details-marker {
-    display: none;
-  }
-  .faq summary::after {
-    content: "+";
-    flex: none;
-    font-size: 1.4rem;
-    line-height: 1;
-    color: var(--ink-3);
-    transition: transform 0.2s ease;
-  }
-  .faq details[open] summary::after {
-    transform: rotate(45deg);
-  }
-  .faq summary h3 {
-    margin: 0;
-    font-size: 1.08rem;
-    font-weight: 500;
-    letter-spacing: -0.01em;
-  }
-  .faq details p {
-    margin: -6px 0 22px;
-    padding-right: 40px;
-    color: var(--ink-2);
-  }
-
   .footer {
     display: flex;
     justify-content: space-between;
@@ -512,17 +347,6 @@ const jsonLd = {
     }
     .footer {
       background-size: calc(100% - 32px) 1px;
-    }
-    .feature-grid {
-      grid-template-columns: 1fr;
-    }
-    .faq details p {
-      padding-right: 0;
-    }
-  }
-  @media (min-width: 761px) and (max-width: 980px) {
-    .feature-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 </style>

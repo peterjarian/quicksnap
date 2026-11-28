@@ -50,8 +50,6 @@ final class PopupController: NSObject, NSWindowDelegate {
     var onOpenSettings: (() -> Void)?
     var onOpenSetup: (() -> Void)?
     var onStopRecording: (() -> Void)?
-    /// `--demo`: never auto-hide, and allow window capture.
-    var demo = false { didSet { panel.sharingType = demo ? .readOnly : .none } }
 
     init(session: CaptureSession, area: NSRect) {
         self.session = session
@@ -96,13 +94,7 @@ final class PopupController: NSObject, NSWindowDelegate {
         let final = panel.frame.origin
         panel.setFrameOrigin(NSPoint(x: final.x, y: final.y + 8))
         panel.alphaValue = 0
-        if Demo.inBackground {
-            // `--demo`: stay behind the user's windows; screencapture -l still sees it.
-            panel.level = .normal
-            panel.order(.below, relativeTo: 0)
-        } else {
-            panel.orderFrontRegardless()
-        }
+        panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup {
             $0.duration = Timing.fadeIn
             $0.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -133,7 +125,7 @@ final class PopupController: NSObject, NSWindowDelegate {
 
     private var blocked: Bool {
         session.phase != .ready || session.busy || session.errorMessage != nil
-            || !session.prompt.isEmpty || demo
+            || !session.prompt.isEmpty
     }
 
     private func engage() {

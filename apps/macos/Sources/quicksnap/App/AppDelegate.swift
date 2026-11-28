@@ -28,8 +28,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         setUpStatusItem()
         setUpMainMenu()
-        if let demo = Demo.request { Demo.run(self, out: demo.out, image: demo.image); return }
-        if let flow = Demo.flowRequest { Demo.runFlow(self, out: flow.out, image: flow.image); return }
         hotkey.trigger = settings.trigger
         hotkey.onPress = { [weak self] in self?.handlePress() }
         hotkey.onRelease = { [weak self] in self?.handleRelease() }
@@ -264,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @discardableResult
     func showProviderSetup(connecting provider: AIProvider? = nil) -> NSWindow {
         windows["setup"]?.close()
-        let model = ProviderSetupModel(selection: provider ?? settings.provider)
+        let model = ProviderSetupModel(selection: (provider ?? settings.provider).listed)
         if provider != nil { model.connect() }
         return showWindow("setup", title: "Set Up AI Edits", view: ProviderSetupView(model: model, onDone: { [weak self] in
             self?.windows["setup"]?.close()
@@ -296,7 +294,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// ⌘-Tab, app menu) so the window doesn't get lost behind other apps. It goes back to
     /// menu-bar-only when they close.
     private func updateActivationPolicy(closing: NSWindow? = nil) {
-        guard !Demo.inBackground else { return }
         let open = windows.values.contains { $0 !== closing && $0.isVisible && $0.title != "Crop" }
         let policy: NSApplication.ActivationPolicy = open ? .regular : .accessory
         if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
@@ -305,11 +302,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A menu-bar-only app isn't reliably activated by the cooperative `NSApp.activate()`,
     /// which leaves its windows behind whatever app is frontmost.
     private func bringToFront(_ w: NSWindow) {
-        if Demo.inBackground {
-            // `--demo`: don't steal focus or cover the user's windows.
-            w.order(.below, relativeTo: 0)
-            return
-        }
         if windows.values.contains(w), w.title != "Crop" { NSApp.setActivationPolicy(.regular) }
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)

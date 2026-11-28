@@ -6,9 +6,7 @@ final class OnboardingModel: ObservableObject {
     enum Page: Int { case welcome, permissions, ai }
 
     @Published var page: Page
-    /// `--demo-flow`: show the permissions page as a new user sees it.
-    @Published var demoPermissionsMissing = false
-    let setup = ProviderSetupModel(selection: .claude)
+    let setup = ProviderSetupModel(selection: Settings.shared.provider.listed)
 
     init() {
         let s = Settings.shared
@@ -42,9 +40,7 @@ struct OnboardingView: View {
             case .welcome:
                 WelcomePage(onStart: model.next).transition(.opacity)
             case .permissions:
-                PermissionsPage(onContinue: model.next, pretendMissing: model.demoPermissionsMissing)
-                    .id(model.demoPermissionsMissing)
-                    .transition(.opacity)
+                PermissionsPage(onContinue: model.next).transition(.opacity)
             case .ai:
                 ProviderSetupView(model: model.setup, onDone: onFinish).transition(.opacity)
             }
@@ -123,7 +119,6 @@ private struct WelcomePage: View {
 
 private struct PermissionsPage: View {
     var onContinue: () -> Void
-    var pretendMissing = false
     @State private var input = false
     @State private var screen = false
     /// Permissions the user went to allow; macOS often only applies them after a reopen.
@@ -190,7 +185,6 @@ private struct PermissionsPage: View {
     }
 
     private func refresh() {
-        guard !pretendMissing else { return }
         input = Permissions.inputMonitoring
         screen = Permissions.screenRecording
         if granted { PermissionHelper.shared.close() }

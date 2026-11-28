@@ -44,22 +44,9 @@ final class ProviderSetupModel: ObservableObject {
     @Published var model = ""
     /// Providers ready without any setup (installed CLIs, downloaded agents).
     @Published private(set) var installed: Set<AIProvider> = []
-    /// `--demo`: don't start real installs or checks.
-    var demo = false
     /// What setup actually connected: the selection, or for Claude Code / Codex without their
     /// CLI, the official ACP version QuickSnap installs instead (same account).
     @Published private(set) var effective: AIProvider?
-    /// `--demo-flow`: act as if the CLI isn't installed, to show a first install.
-    var pretendCLIMissing = false
-
-    /// `--demo`: show a specific state.
-    func pin(_ step: Step, _ phase: Phase, models: [ACPSession.ModelOption] = [], model: String = "") {
-        demo = true
-        self.step = step
-        self.phase = phase
-        self.models = models
-        self.model = model
-    }
     private var work: Task<Void, Never>?
 
     init(selection: AIProvider? = nil) {
@@ -129,41 +116,57 @@ final class ProviderSetupModel: ObservableObject {
 
     // MARK: Connecting
 
+    /// Each install / connect / sign-in run gets a number; results from an older run
+    /// (after Back, Try Again or Cancel) are ignored.
+    private var attempt = 0
+    private var isCurrent: Bool { !Task.isCancelled && attempt == runningAttempt }
+    @TaskLocal private static var currentAttempt = -1
+    private var runningAttempt: Int { Self.currentAttempt }
+
+    private func start(_ body: @escaping @MainActor () async -> Void) {
+        work?.cancel()
+        attempt += 1
+        let a = attempt
+        work = Task { await Self.$currentAttempt.withValue(a) { await body() } }
+    }
+
     func connect() {
         guard let p = selection else { return }
         effective = nil
         step = .connect
         models = []
         model = Settings.shared.model(for: p)
-        guard !demo else { return }
+        start { await self.run(p) }
+    }
+
+    /// Stops whatever is running (download, connection, sign-in).
+    func cancel() {
         work?.cancel()
-        work = Task { await run(p) }
+        work = nil
+        attempt += 1
     }
 
     func back() {
-        work?.cancel()
-        work = nil
+        cancel()
         step = .choose
         phase = .idle
         effective = nil
     }
 
-    func retry() { if let p = selection { work?.cancel(); work = Task { await run(p) } } }
+    func retry() { if let p = selection { start { await self.run(p) } } }
 
     private func run(_ p: AIProvider) async {
         phase = .connecting
         guard case .acp(let id) = p else {
             let override = Settings.shared.pathOverride(for: p)
-            let pretend = pretendCLIMissing
             let result: Result<String, Error> = await Task.detached {
                 do {
-                    if pretend { throw AIEditor.AIError.cliNotFound(p) }
                     let path = try AIEditor.resolveBinary(p, override: override)
                     let v = try await AIEditor.version(of: path)
                     return .success([v, NSString(string: path).abbreviatingWithTildeInPath].filter { !$0.isEmpty }.joined(separator: " · "))
                 } catch { return .failure(error) }
             }.value
-            guard !Task.isCancelled else { return }
+            guard isCurrent else { return }
             switch result {
             case .success(let detail):
                 effective = p
@@ -173,6 +176,9 @@ final class ProviderSetupModel: ObservableObject {
                 if let twin = p.acpTwin, let agent = ACPRegistry.lookup(twin),
                    ACPInstaller.runner(agent).map({ AIEditor.which($0) != nil }) ?? true {
                     effective = .acp(twin)
+                    // Start from the model saved for that version, if any.
+                    let saved = Settings.shared.model(for: .acp(twin))
+                    if !saved.isEmpty { model = saved }
                     await runACP(twin, shownAs: p)
                 } else {
                     phase = .missingCLI
@@ -192,20 +198,24 @@ final class ProviderSetupModel: ObservableObject {
         if !ACPInstaller.isInstalled(agent) {
             if let runner = ACPInstaller.runner(agent) { phase = .missingRunner(runner); return }
             phase = .installing(nil)
+            let a = runningAttempt
             do {
                 try await ACPInstaller.install(agent) { f in
-                    Task { @MainActor in if case .installing = self.phase { self.phase = .installing(f) } }
+                    Task { @MainActor in
+                        guard self.attempt == a, case .installing = self.phase else { return }
+                        self.phase = .installing(f)
+                    }
                 }
             } catch {
-                if !Task.isCancelled { phase = .installFailed(Self.friendly(error)) }
+                if isCurrent { phase = .installFailed(Self.friendly(error)) }
                 return
             }
             installed.insert(.acp(id))
         }
-        guard !Task.isCancelled else { return }
+        guard isCurrent else { return }
         phase = .connecting
         let probe = await ACPSession.probe(agent)
-        guard !Task.isCancelled else { return }
+        guard isCurrent else { return }
         switch probe {
         case .ready(let models, let current, let version):
             self.models = models
@@ -222,14 +232,14 @@ final class ProviderSetupModel: ObservableObject {
     func signIn(_ method: ACPSession.AuthMethod) {
         guard case .acp(let id) = effective ?? selection, let agent = ACPRegistry.lookup(id) else { return }
         phase = .signingIn(method: method.name, terminal: method.type == "terminal")
-        work?.cancel()
-        work = Task {
+        start {
             do {
                 try await ACPSession.authenticate(agent, method)
                 if method.type == "terminal" { return } // the user comes back and presses Check Again
-                await runACP(id, shownAs: self.selection ?? .acp(id))
+                guard self.isCurrent else { return }
+                await self.runACP(id, shownAs: self.selection ?? .acp(id))
             } catch {
-                if !Task.isCancelled { phase = .failed(error.localizedDescription) }
+                if self.isCurrent { self.phase = .failed(error.localizedDescription) }
             }
         }
     }
@@ -295,8 +305,9 @@ struct ProviderSetupView: View {
         .frame(width: 600, height: 640)
         .onAppear {
             model.refreshInstalled(registry.agents)
-            if !model.demo { registry.refresh() }
+            registry.refresh()
         }
+        .onDisappear { model.cancel() }
     }
 
     private func skip() {
@@ -549,6 +560,10 @@ private struct ProviderConnect: View {
                             ? "Into QuickSnap's own folder, checked against the registry's checksum."
                             : "Into QuickSnap's own folder.")
                 ProgressView(value: f ?? 0).progressViewStyle(.linear).opacity(f == nil ? 0.4 : 1)
+            case .ready(let detail) where model.effective?.isACP == false:
+                // Only `--version` was checked: say what we know, and how to sign in if needed.
+                StatusRow(state: .done, title: "Found \(p.name)",
+                          detail: detail + "\nQuickSnap uses the account you're signed into there. Not signed in yet? Run `\(p.binaryName)` in Terminal once.")
             case .ready(let detail):
                 StatusRow(state: .done, title: "\(p.name) is ready", detail: detail)
                 if (model.effective ?? p).isACP { modelPicker }

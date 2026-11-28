@@ -61,6 +61,15 @@ enum AIProvider: Hashable, Identifiable {
         case .acp: return nil
         }
     }
+    /// How this provider appears in the setup list: the ACP versions of Claude Code and
+    /// Codex are shown as those two.
+    var listed: AIProvider {
+        switch self {
+        case .acp(let id) where id == AIProvider.claude.acpTwin: return .claude
+        case .acp(let id) where id == AIProvider.codex.acpTwin: return .codex
+        default: return self
+        }
+    }
     var isACP: Bool { if case .acp = self { return true } else { return false } }
     var acpAgent: ACPAgent? { if case .acp(let id) = self { return ACPRegistry.lookup(id) } else { return nil } }
 

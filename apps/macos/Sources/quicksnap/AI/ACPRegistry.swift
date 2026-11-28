@@ -172,6 +172,7 @@ final class ProviderIcons: ObservableObject {
         if let remote, let url = URL(string: remote), !loading.contains(id) {
             loading.insert(id)
             Task {
+                defer { loading.remove(id) } // a failed fetch is retried the next time the icon is drawn
                 guard let (data, _) = try? await URLSession.shared.data(from: url), let img = Self.make(data) else { return }
                 try? FileManager.default.createDirectory(at: Self.cacheDir, withIntermediateDirectories: true)
                 try? data.write(to: cached)

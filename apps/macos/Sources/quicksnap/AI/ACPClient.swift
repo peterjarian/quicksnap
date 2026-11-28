@@ -14,14 +14,39 @@ struct ACPLaunch {
 enum ACPInstaller {
     static var agentsDir: URL { ACPRegistry.supportDir.appendingPathComponent("Agents", isDirectory: true) }
 
-    static func installDir(_ a: ACPAgent) -> URL {
-        agentsDir.appendingPathComponent(a.id, isDirectory: true).appendingPathComponent(a.version, isDirectory: true)
+    /// Registry ids and versions become folder names, so they must be one plain path component.
+    static func isSafeComponent(_ s: String) -> Bool {
+        !s.isEmpty && s != "." && s != ".." && !s.contains("..")
+            && s.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) || "._-+".unicodeScalars.contains($0) }
     }
 
-    private static func binaryPath(_ a: ACPAgent, _ t: ACPAgent.BinaryTarget) -> URL {
-        var cmd = t.cmd
-        if cmd.hasPrefix("./") { cmd.removeFirst(2) }
-        return installDir(a).appendingPathComponent(cmd)
+    private static func agentDir(_ a: ACPAgent) -> URL? {
+        guard isSafeComponent(a.id) else { return nil }
+        return agentsDir.appendingPathComponent(a.id, isDirectory: true)
+    }
+
+    static func installDir(_ a: ACPAgent) -> URL? {
+        guard let dir = agentDir(a), isSafeComponent(a.version) else { return nil }
+        return dir.appendingPathComponent(a.version, isDirectory: true)
+    }
+
+    /// `cmd` inside `dir`, or nil if it would point outside it (`..`, absolute paths, symlinks out).
+    private static func command(_ cmd: String, in dir: URL) -> URL? {
+        var c = cmd
+        if c.hasPrefix("./") { c.removeFirst(2) }
+        guard !c.isEmpty, !c.hasPrefix("/") else { return nil }
+        let url = dir.appendingPathComponent(c).standardizedFileURL
+        let root = dir.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        guard url.resolvingSymlinksInPath().path.hasPrefix(root) else { return nil }
+        return url
+    }
+
+    /// What an install recorded about how to start it, so a newer registry version
+    /// doesn't make an already-installed agent look missing.
+    private struct Installed: Codable {
+        let cmd: String
+        let args: [String]
+        let env: [String: String]
     }
 
     /// The tool a package agent needs (`npx` / `uvx`), or nil for binaries.
@@ -38,10 +63,25 @@ enum ACPInstaller {
 
     static func launch(for a: ACPAgent) throws -> ACPLaunch {
         switch a.method {
-        case .binary(let t):
-            let path = binaryPath(a, t)
-            guard FileManager.default.isExecutableFile(atPath: path.path) else { throw AIEditor.AIError.cliNotFound(.acp(a.id)) }
-            return ACPLaunch(executable: path.path, args: t.args ?? [], env: t.env ?? [:])
+        case .binary:
+            // The registry's current version, else any version installed earlier.
+            let fm = FileManager.default
+            var candidates: [URL] = []
+            if let current = installDir(a) { candidates.append(current) }
+            if let root = agentDir(a), let others = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey]) {
+                candidates += others.filter { !$0.lastPathComponent.hasPrefix(".") }.sorted {
+                    let d0 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let d1 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    return d0 > d1
+                }
+            }
+            for dir in candidates {
+                guard let data = try? Data(contentsOf: dir.appendingPathComponent(".quicksnap-launch.json")),
+                      let info = try? JSONDecoder().decode(Installed.self, from: data),
+                      let bin = command(info.cmd, in: dir), fm.isExecutableFile(atPath: bin.path) else { continue }
+                return ACPLaunch(executable: bin.path, args: info.args, env: info.env)
+            }
+            throw AIEditor.AIError.cliNotFound(.acp(a.id))
         case .npx(let p):
             guard let npx = AIEditor.which("npx") else { throw AIEditor.AIError.cliNotFound(.acp(a.id)) }
             return ACPLaunch(executable: npx, args: ["-y", p.package] + (p.args ?? []), env: p.env ?? [:])
@@ -54,16 +94,21 @@ enum ACPInstaller {
     }
 
     /// Downloads, verifies and unpacks a binary agent. Package agents need no install step.
+    /// The new version is checked in a staging folder first; older versions are only removed
+    /// once it's in place.
     static func install(_ a: ACPAgent, progress: @escaping @Sendable (Double) -> Void) async throws {
         guard case .binary(let t) = a.method else { return }
-        guard let url = URL(string: t.archive) else { throw AIEditor.AIError.failed("Bad download link for \(a.name).") }
+        guard let url = URL(string: t.archive), url.scheme == "https" else { throw AIEditor.AIError.failed("Bad download link for \(a.name).") }
+        guard let dest = installDir(a) else { throw AIEditor.AIError.failed("\(a.name) has an invalid registry entry.") }
         let fm = FileManager.default
+        try fm.createDirectory(at: agentsDir, withIntermediateDirectories: true)
         let staging = agentsDir.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
 
-        let archive = staging.appendingPathComponent(url.lastPathComponent)
+        let archive = staging.appendingPathComponent("download")
         try await Downloader.download(url, to: archive, progress: progress)
+        try Task.checkCancellation()
 
         if let expected = t.sha256?.lowercased() {
             let data = try Data(contentsOf: archive, options: .alwaysMapped)
@@ -77,26 +122,33 @@ enum ACPInstaller {
         if name.hasSuffix(".zip") {
             try run("/usr/bin/ditto", ["-x", "-k", archive.path, out.path])
         } else if [".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar"].contains(where: name.hasSuffix) {
+            // bsdtar refuses absolute paths and `..` entries unless told otherwise.
             try run("/usr/bin/tar", ["-xf", archive.path, "-C", out.path])
         } else {
-            var cmd = t.cmd
-            if cmd.hasPrefix("./") { cmd.removeFirst(2) }
-            try fm.moveItem(at: archive, to: out.appendingPathComponent(cmd))
+            guard let target = command(t.cmd, in: out) else { throw AIEditor.AIError.failed("\(a.name) has an invalid registry entry.") }
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: archive, to: target)
         }
 
-        let dest = installDir(a)
-        try? fm.removeItem(at: dest.deletingLastPathComponent()) // older versions
-        try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.moveItem(at: out, to: dest)
-        let bin = binaryPath(a, t)
-        guard fm.fileExists(atPath: bin.path) else {
+        guard let bin = command(t.cmd, in: out), fm.fileExists(atPath: bin.path) else {
             throw AIEditor.AIError.failed("\(a.name)'s download doesn't contain \(t.cmd).")
         }
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        let info = Installed(cmd: t.cmd, args: t.args ?? [], env: t.env ?? [:])
+        try JSONEncoder().encode(info).write(to: out.appendingPathComponent(".quicksnap-launch.json"))
+        try Task.checkCancellation()
+
+        try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+        try fm.moveItem(at: out, to: dest)
+        for old in (try? fm.contentsOfDirectory(at: dest.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+        where old.lastPathComponent != dest.lastPathComponent {
+            try? fm.removeItem(at: old)
+        }
     }
 
     static func uninstall(_ a: ACPAgent) {
-        try? FileManager.default.removeItem(at: installDir(a).deletingLastPathComponent())
+        if let dir = agentDir(a) { try? FileManager.default.removeItem(at: dir) }
     }
 
     private static func run(_ tool: String, _ args: [String]) throws {
@@ -111,11 +163,13 @@ enum ACPInstaller {
     }
 }
 
-/// URLSession download with progress callbacks.
+/// URLSession download with progress callbacks; cancelling the Swift task cancels the download.
 private final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let dest: URL
     private let progress: @Sendable (Double) -> Void
+    private let lock = NSLock()
     private var continuation: CheckedContinuation<Void, Error>?
+    private var task: URLSessionDownloadTask?
     private var moveError: Error?
 
     private init(dest: URL, progress: @escaping @Sendable (Double) -> Void) {
@@ -127,9 +181,18 @@ private final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked
         let d = Downloader(dest: dest, progress: progress)
         let session = URLSession(configuration: .default, delegate: d, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            d.continuation = c
-            session.downloadTask(with: url).resume()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                let task = session.downloadTask(with: url)
+                d.lock.withLock {
+                    d.continuation = c
+                    d.task = task
+                }
+                task.resume()
+                if Task.isCancelled { task.cancel() }
+            }
+        } onCancel: {
+            d.lock.withLock { d.task }?.cancel()
         }
     }
 
@@ -147,8 +210,11 @@ private final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked
     }
 
     func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error = error ?? moveError { continuation?.resume(throwing: error) } else { continuation?.resume() }
-        continuation = nil
+        let c = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+            defer { continuation = nil }
+            return continuation
+        }
+        if let error = error ?? moveError { c?.resume(throwing: error) } else { c?.resume() }
     }
 }
 
@@ -170,8 +236,12 @@ final class ACPConnection: @unchecked Sendable {
     private let process = Process()
     private let input = Pipe(), output = Pipe(), errors = Pipe()
     private let lock = NSLock()
+    /// Writes go through one serial queue, so a stalled agent never blocks the caller
+    /// (and timeouts are armed before anything is written).
+    private let writer = DispatchQueue(label: "quicksnap.acp.writer")
     private var nextID = 1
     private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
+    private var closedReason: String?
     private var stderrTail = Data()
     private var buffer = Data()
 
@@ -196,13 +266,14 @@ final class ACPConnection: @unchecked Sendable {
         output.fileHandleForReading.readabilityHandler = { [weak self] h in self?.received(h.availableData) }
         errors.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
-            guard let self, !d.isEmpty else { return }
-            self.lock.lock()
-            self.stderrTail.append(d)
-            if self.stderrTail.count > 8192 { self.stderrTail = self.stderrTail.suffix(4096) }
-            self.lock.unlock()
+            guard let self else { return }
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            self.lock.withLock {
+                self.stderrTail.append(d)
+                if self.stderrTail.count > 8192 { self.stderrTail = self.stderrTail.suffix(4096) }
+            }
         }
-        process.terminationHandler = { [weak self] p in self?.failAll("exited (code \(p.terminationStatus))") }
+        process.terminationHandler = { [weak self] p in self?.shutDown("exited (code \(p.terminationStatus))") }
         do { try process.run() } catch {
             throw AIEditor.AIError.failed("Couldn't start \(launch.executable): \(error.localizedDescription)")
         }
@@ -211,8 +282,7 @@ final class ACPConnection: @unchecked Sendable {
     deinit { close() }
 
     func close() {
-        output.fileHandleForReading.readabilityHandler = nil
-        errors.fileHandleForReading.readabilityHandler = nil
+        shutDown("was stopped")
         if process.isRunning { process.terminate() }
     }
 
@@ -223,17 +293,30 @@ final class ACPConnection: @unchecked Sendable {
         return text.split(separator: "\n").suffix(3).joined(separator: " ").trimmingCharacters(in: .whitespaces)
     }
 
+    /// Sends a request and waits for its reply. Throws `Timeout`, `CancellationError` if the
+    /// calling task is cancelled, or `RPCError` (including when the agent goes away).
     func request(_ method: String, _ params: [String: Any], timeout: TimeInterval) async throws -> [String: Any] {
         let id = lock.withLock {
             defer { nextID += 1 }
             return nextID
         }
-        return try await withCheckedThrowingContinuation { c in
-            lock.withLock { pending[id] = c }
-            send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
-                self?.resolve(id, .failure(Timeout()))
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { c in
+                if let reason = lock.withLock({ () -> String? in
+                    if closedReason == nil { pending[id] = c }
+                    return closedReason
+                }) {
+                    c.resume(throwing: RPCError(code: -1, message: "The agent \(reason)."))
+                    return
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    self?.resolve(id, .failure(Timeout()))
+                }
+                if Task.isCancelled { resolve(id, .failure(CancellationError())) }
+                send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
             }
+        } onCancel: {
+            resolve(id, .failure(CancellationError()))
         }
     }
 
@@ -244,38 +327,40 @@ final class ACPConnection: @unchecked Sendable {
     private func send(_ obj: [String: Any]) {
         guard var data = try? JSONSerialization.data(withJSONObject: obj) else { return }
         data.append(0x0A)
-        try? input.fileHandleForWriting.write(contentsOf: data)
+        let handle = input.fileHandleForWriting
+        writer.async { try? handle.write(contentsOf: data) } // SIGPIPE is ignored app-wide (main.swift)
     }
 
     private func resolve(_ id: Int, _ result: Result<[String: Any], Error>) {
-        lock.lock()
-        let c = pending.removeValue(forKey: id)
-        lock.unlock()
+        let c = lock.withLock { pending.removeValue(forKey: id) }
         c?.resume(with: result)
     }
 
-    private func failAll(_ why: String) {
-        // Give stderr a moment to drain so the error says why.
-        Thread.sleep(forTimeInterval: 0.1)
+    /// Marks the connection closed and fails every waiting request; later requests fail at once.
+    private func shutDown(_ why: String) {
+        let all = lock.withLock { () -> [CheckedContinuation<[String: Any], Error>] in
+            if closedReason == nil { closedReason = why }
+            defer { pending.removeAll() }
+            return Array(pending.values)
+        }
+        output.fileHandleForReading.readabilityHandler = nil
+        guard !all.isEmpty else { return }
+        Thread.sleep(forTimeInterval: 0.1) // let stderr drain so the error says why
         let tail = stderrSummary
-        lock.lock()
-        let all = pending
-        pending.removeAll()
-        lock.unlock()
         let message = "The agent \(why)" + (tail.isEmpty ? "." : ": \(tail)")
-        for c in all.values { c.resume(throwing: RPCError(code: -1, message: message)) }
+        for c in all { c.resume(throwing: RPCError(code: -1, message: message)) }
     }
 
     private func received(_ data: Data) {
-        guard !data.isEmpty else { return }
+        guard !data.isEmpty else { shutDown("closed its connection"); return }
         var lines: [Data] = []
-        lock.lock()
-        buffer.append(data)
-        while let nl = buffer.firstIndex(of: 0x0A) {
-            lines.append(buffer[buffer.startIndex..<nl])
-            buffer.removeSubrange(buffer.startIndex...nl)
+        lock.withLock {
+            buffer.append(data)
+            while let nl = buffer.firstIndex(of: 0x0A) {
+                lines.append(buffer[buffer.startIndex..<nl])
+                buffer.removeSubrange(buffer.startIndex...nl)
+            }
         }
-        lock.unlock()
         for line in lines { handle(line) }
     }
 
@@ -338,7 +423,11 @@ enum ACPSession {
     static func initializeParams() -> [String: Any] {
         [
             "protocolVersion": 1,
-            "clientCapabilities": ["fs": ["readTextFile": false, "writeTextFile": false], "terminal": false],
+            "clientCapabilities": [
+                "fs": ["readTextFile": false, "writeTextFile": false],
+                "terminal": false,
+                "auth": ["terminal": true], // sign-in methods that run in Terminal are supported
+            ],
             "clientInfo": ["name": "quicksnap", "title": "QuickSnap",
                            "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"],
         ]
@@ -434,12 +523,16 @@ enum ACPSession {
         var base = [launch.executable]
         if launch.executable.hasSuffix("/npx") { base += Array(launch.args.prefix(2)) }
         if launch.executable.hasSuffix("/uvx") { base += Array(launch.args.prefix(1)) }
-        let exports = (launch.env.merging(env) { $1 }).map { "export \($0.key)=\(q($0.value))" }
+        // Variable names come from the agent: only plain identifiers go into the script.
+        let validName = try NSRegularExpression(pattern: "^[A-Za-z_][A-Za-z0-9_]*$")
+        let exports = (launch.env.merging(env) { $1 })
+            .filter { validName.firstMatch(in: $0.key, range: NSRange($0.key.startIndex..., in: $0.key)) != nil }
+            .map { "export \($0.key)=\(q($0.value))" }
+        let banner = "Signing in to \(title) for QuickSnap. Return to QuickSnap when you're done."
         let script = """
         #!/bin/zsh -l
         clear
-        echo "Signing in to \(title) for QuickSnap. Return to QuickSnap when you're done."
-        echo
+        printf '%s\\n\\n' \(q(banner))
         \(exports.joined(separator: "\n"))
         \((base + args).map(q).joined(separator: " "))
         """
@@ -483,12 +576,21 @@ enum ACPSession {
             guard let sessionID = session["sessionId"] as? String else { throw AIEditor.AIError.failed("\(agent.name) didn't start a session.") }
 
             let m = models(session)
-            if !model.isEmpty, model != m.current {
-                if let configID = m.configID {
-                    _ = try? await conn.request("session/set_config_option",
-                                                ["sessionId": sessionID, "configId": configID, "value": model], timeout: 20)
-                } else if !m.options.isEmpty {
-                    _ = try? await conn.request("session/set_model", ["sessionId": sessionID, "modelId": model], timeout: 20)
+            if !model.isEmpty, model != m.current, m.configID != nil || !m.options.isEmpty {
+                // An explicit model choice must take effect; don't quietly edit with another one.
+                let pick = "Pick another model in Settings → AI edits."
+                if !m.options.isEmpty, !m.options.contains(where: { $0.id == model }) {
+                    throw AIEditor.AIError.failed("\(agent.name) doesn't offer “\(model)” anymore. \(pick)")
+                }
+                do {
+                    if let configID = m.configID {
+                        _ = try await conn.request("session/set_config_option",
+                                                   ["sessionId": sessionID, "configId": configID, "value": model], timeout: 20)
+                    } else {
+                        _ = try await conn.request("session/set_model", ["sessionId": sessionID, "modelId": model], timeout: 20)
+                    }
+                } catch let e as ACPConnection.RPCError {
+                    throw AIEditor.AIError.failed("\(agent.name) couldn't switch to “\(model)”: \(e.message). \(pick)")
                 }
             }
 
@@ -502,7 +604,17 @@ enum ACPSession {
             prompt.append(["type": "text", "text": body])
             do {
                 let result = try await conn.request("session/prompt", ["sessionId": sessionID, "prompt": prompt], timeout: 150)
-                if result["stopReason"] as? String == "refusal" { throw AIEditor.AIError.failed("\(agent.name) declined the edit.") }
+                let edited = ["output.png", "output.mp4", "result.json"].contains {
+                    FileManager.default.fileExists(atPath: dir.appendingPathComponent($0).path)
+                }
+                switch result["stopReason"] as? String {
+                case "refusal":
+                    throw AIEditor.AIError.failed("\(agent.name) declined the edit.")
+                case "max_tokens"?, "max_turn_requests"?, "cancelled"?:
+                    if edited { break } // it got somewhere; keep what it did
+                    throw AIEditor.AIError.failed("\(agent.name) stopped before finishing the edit. Try again, or ask for less at once.")
+                default: break
+                }
             } catch is ACPConnection.Timeout {
                 conn.notify("session/cancel", ["sessionId": sessionID])
                 throw AIEditor.AIError.timedOut
@@ -516,19 +628,39 @@ enum ACPSession {
         }
     }
 
-    /// Allow QuickSnap's own tools; refuse anything that would touch files, run commands or fetch.
+    private static let ourTools = Set((MCPServer.imageTools + MCPServer.videoTools).compactMap { $0["name"] as? String })
+    /// "mcp__quicksnap__blur", "quicksnap: blur", "quicksnap.blur", "quicksnap/blur"…
+    private static let toolPattern = try! NSRegularExpression(pattern: "(?:^|[^a-z0-9])quicksnap(?:__|[.:/ ]+)([a-z_]+)", options: [.caseInsensitive])
+
+    /// Whether a permission request is for one of QuickSnap's own MCP tools. Only the tool's
+    /// name and title count: paths and arguments (the edit folder contains "quicksnap") don't.
+    static func isQuickSnapTool(_ call: [String: Any]) -> Bool {
+        // QuickSnap's tools never edit files, run commands or fetch, whatever their title says.
+        if ["edit", "delete", "move", "execute", "fetch"].contains(call["kind"] as? String ?? "") { return false }
+        var names = [call["title"], call["name"], call["toolName"]].compactMap { $0 as? String }
+        if let meta = call["_meta"] as? [String: Any] {
+            for v in meta.values {
+                if let s = v as? String { names.append(s) }
+                if let d = v as? [String: Any] { names += ["toolName", "name", "title"].compactMap { d[$0] as? String } }
+            }
+        }
+        return names.contains { name in
+            toolPattern.matches(in: name, range: NSRange(name.startIndex..., in: name)).contains { m in
+                Range(m.range(at: 1), in: name).map { ourTools.contains(name[$0].lowercased()) } ?? false
+            }
+        }
+    }
+
+    /// Allow QuickSnap's own tools, once. Everything else is refused: the agent has no business
+    /// reading or writing files, running commands or fetching during an edit.
     private static func permissionOutcome(_ params: [String: Any]) -> [String: Any] {
         let options = params["options"] as? [[String: Any]] ?? []
         let call = params["toolCall"] as? [String: Any] ?? [:]
-        let described = (try? JSONSerialization.data(withJSONObject: call)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        let kind = call["kind"] as? String ?? "other"
-        let ours = described.contains("quicksnap")
-        let allowed = ours || !["edit", "delete", "move", "execute", "fetch"].contains(kind)
         func pick(_ kinds: [String]) -> String? {
             for k in kinds { if let o = options.first(where: { $0["kind"] as? String == k }) { return o["optionId"] as? String } }
             return nil
         }
-        let id = allowed ? pick(["allow_once", "allow_always"]) : pick(["reject_once", "reject_always"])
+        let id = isQuickSnapTool(call) ? pick(["allow_once", "allow_always"]) : pick(["reject_once", "reject_always"])
         guard let id else { return ["outcome": "cancelled"] }
         return ["outcome": "selected", "optionId": id]
     }

@@ -36,8 +36,10 @@ enum AIEditor {
     /// run by the user's `claude` or `codex` CLI.
     static func edit(instruction: String, input: URL, provider: AIProvider, model: String, pathOverride: String) async throws -> EditResult {
         let binary: String
+        var acpAgent: ACPAgent?
         if case .acp(let id) = provider {
             guard let agent = ACPRegistry.lookup(id) else { throw AIError.cliNotFound(provider) }
+            acpAgent = agent
             binary = try ACPInstaller.launch(for: agent).executable
         } else {
             binary = try resolveBinary(provider, override: pathOverride)
@@ -79,9 +81,9 @@ enum AIEditor {
         case .codex:
             finalText = try await runCodex(binary: binary, model: model, text: system + "\n\n" + description,
                                            jpegs: jpegs, server: server, dir: dir)
-        case .acp(let id):
+        case .acp:
             // ACP has no system prompt, so the instructions lead the user message.
-            finalText = try await ACPSession.edit(agent: ACPRegistry.lookup(id)!, model: model,
+            finalText = try await ACPSession.edit(agent: acpAgent!, model: model,
                                                   text: system + "\n\n" + description, jpegs: jpegs, server: server, dir: dir)
         }
         } catch {

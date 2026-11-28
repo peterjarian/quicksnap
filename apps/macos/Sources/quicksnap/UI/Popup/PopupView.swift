@@ -55,7 +55,9 @@ private struct CaptureCard: View {
                 promptField
                 status
             } else {
-                SetupNotice(state: ai.state, provider: Settings.shared.provider, openSettings: actions.openSetup)
+                SetupNotice(state: ai.state, provider: Settings.shared.provider,
+                            // A wrong custom path is fixed in Settings; anything else in setup.
+                            fix: { if case .badPath = ai.state { actions.openSettings() } else { actions.openSetup() } })
             }
         }
         .padding(10)
@@ -181,7 +183,8 @@ private struct CaptureCard: View {
 
     private func fix(for error: Error?) -> (String, () -> Void)? {
         switch error as? AIEditor.AIError {
-        case .cliNotFound, .pathInvalid: return ("Set Up…", actions.openSetup)
+        case .pathInvalid: return ("Settings…", actions.openSettings)
+        case .cliNotFound: return ("Set Up…", actions.openSetup)
         case .notSignedIn(let p) where p.isACP: return ("Sign In…", actions.openSetup)
         case .notSignedIn: return ("Open Terminal", { Self.openTerminal() })
         case .timedOut, .failed, .badOutput: return ("Try Again", session.retry)
@@ -324,7 +327,7 @@ private struct ErrorBanner: View {
 private struct SetupNotice: View {
     let state: AIStatus.State
     let provider: AIProvider
-    let openSettings: () -> Void
+    let fix: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -334,7 +337,7 @@ private struct SetupNotice: View {
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Set Up…", action: openSettings).controlSize(.small)
+            Button(state.isBadPath ? "Settings…" : "Set Up…", action: fix).controlSize(.small)
         }
         .padding(.horizontal, 12)
         .frame(height: 46)

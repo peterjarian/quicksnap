@@ -1,4 +1,12 @@
 {
   "$schema": "https://t3.codes/schema/t3.json",
-  "iconPath": "apps/macos/Resources/AppIcon.png"
+  "iconPath": "apps/macos/Resources/AppIcon.png",
+  "scripts": [
+    {
+      "name": "Setup worktree",
+      "command": "if command -v pnpm >/dev/null; then pnpm install --frozen-lockfile; else npx -y pnpm@10 install --frozen-lockfile; fi",
+      "icon": "configure",
+      "runOnWorktreeCreate": true
+    }
+  ]
 }

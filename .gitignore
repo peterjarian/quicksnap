@@ -13,3 +13,6 @@ dist/
 !.env.example
 
 .DS_Store
+
+# Optional ffmpeg to bundle (see apps/macos/scripts/build.sh); never committed
+apps/macos/vendor/ffmpeg/

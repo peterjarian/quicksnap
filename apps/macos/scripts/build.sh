@@ -31,6 +31,35 @@ xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" \
   --platform macosx --minimum-deployment-target 15.0 --app-icon AppIcon \
   --output-partial-info-plist /dev/null >/dev/null
 
+# ffmpeg for AI edits (blur/redact/trim videos and more). Not in git: bundle one from
+# $FFMPEG_PATH, or apps/macos/vendor/ffmpeg/ffmpeg if present. Without it the app uses an ffmpeg
+# on the user's PATH (e.g. Homebrew); AI edits don't work with neither.
+FFMPEG="${FFMPEG_PATH:-}"
+[ -z "$FFMPEG" ] && [ -x vendor/ffmpeg/ffmpeg ] && FFMPEG=vendor/ffmpeg/ffmpeg
+if [ -n "$FFMPEG" ]; then
+  [ -x "$FFMPEG" ] || { echo "error: FFMPEG_PATH=$FFMPEG isn't an executable" >&2; exit 1; }
+  if otool -L "$FFMPEG" | tail -n +2 | grep -Eq '/(opt/homebrew|usr/local)/'; then
+    echo "warning: $FFMPEG links Homebrew libraries, so it only works on Macs with them installed." >&2
+    echo "         Bundle a static build for distribution." >&2
+  fi
+  cp "$FFMPEG" "$APP/Contents/Resources/ffmpeg"
+  chmod 755 "$APP/Contents/Resources/ffmpeg"
+  # ffmpeg's license must ship with it (LGPL, or GPL for builds with GPL parts like libx264).
+  # Looks next to the binary and one level up (Homebrew keeps them in the keg root).
+  FFDIR="$(cd "$(dirname "$(realpath "$FFMPEG")")" && pwd)"
+  LICENSES=0
+  for f in "$FFDIR"/LICENSE* "$FFDIR"/COPYING* "$FFDIR"/../LICENSE* "$FFDIR"/../COPYING*; do
+    [ -f "$f" ] || continue
+    cp "$f" "$APP/Contents/Resources/ffmpeg-$(basename "$f")"; LICENSES=1
+  done
+  [ "$LICENSES" = 1 ] || echo "warning: no LICENSE/COPYING found next to $FFMPEG; add ffmpeg's license to Resources before distributing." >&2
+  cp ../../THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+  echo "Bundled ffmpeg from $FFMPEG ($("$FFMPEG" -hide_banner -version | head -1))"
+else
+  echo "note: no ffmpeg bundled (set FFMPEG_PATH or add vendor/ffmpeg/ffmpeg). AI edits will use ffmpeg"
+  echo "      from the user's PATH if there is one, e.g. \`brew install ffmpeg\`."
+fi
+
 # Sign with a stable identity if there is one, so Screen Recording / Input Monitoring
 # grants survive rebuilds. Falls back to ad-hoc signing.
 IDENTITY="${SIGN_IDENTITY:-}"
@@ -40,6 +69,10 @@ if [ -z "$IDENTITY" ]; then
   elif security find-identity -v -p codesigning | grep -q "QuickSnap Dev"; then
     IDENTITY="QuickSnap Dev"
   fi
+fi
+if [ -f "$APP/Contents/Resources/ffmpeg" ]; then
+  # Nested executables are signed first, with the same identity.
+  codesign --force --sign "${IDENTITY:--}" "$APP/Contents/Resources/ffmpeg"
 fi
 codesign --force --sign "${IDENTITY:--}" --identifier dev.quicksnap.app "$APP"
 echo "Built $APP (signed: ${IDENTITY:-ad-hoc})"

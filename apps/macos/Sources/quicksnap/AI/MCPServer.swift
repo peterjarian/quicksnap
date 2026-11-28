@@ -2,24 +2,36 @@ import AppKit
 import AVFoundation
 import Vision
 
-/// `quicksnap --mcp <session-dir>`: a stdio MCP server the claude / codex CLI starts for one
-/// AI edit. It edits `input.png` (or `input.mp4`) in that folder, writes the latest result to
-/// `output.png` / `output.mp4`, and the closing message to `result.json`.
+/// `quicksnap --mcp <session-dir> [--ffmpeg <path|none>]`: a stdio MCP server the claude / codex
+/// CLI starts for one AI edit. It edits `input.png` (or `input.mp4`) in that folder, writes the
+/// latest result to `output.png` / `output.mp4`, and the closing message to `result.json`.
 ///
 /// The model works in "view" coordinates: pixels of the image as it sees it (the long edge
-/// scaled to at most `viewEdge`). Edits are applied to the full-resolution image.
+/// scaled to at most `viewEdge`). QuickSnap's own tools map them to full resolution, so the
+/// model only meets real pixels in the raw `ffmpeg` tool.
+///
+/// Edits run on ffmpeg (QuickSnap builds the command for blur/redact/highlight/crop/trim).
+/// QuickSnap's own code only covers what ffmpeg can't: finding text and faces, showing frames,
+/// and drawing arrows and labels.
 final class MCPServer {
     static let viewEdge = 1280.0
 
     private let dir: URL
+    private let ffmpeg: String?
+    private lazy var videoCodec: [String] = ffmpeg.map(FFmpeg.defaultVideoCodec) ?? []
     private var image: CGImage?
     private var imageHistory: [CGImage] = []
     private var video: URL?
     private var videoHistory: [URL] = []
+    private var videoMeta: (size: CGSize, duration: Double)?
     private var textBoxes: [Int: CGRect] = [:] // view coordinates, from the last find_text
+    private var editCount = 0
 
-    init(dir: URL) {
+    private var isVideo: Bool { video != nil }
+
+    init(dir: URL, ffmpeg: String?) {
         self.dir = dir
+        self.ffmpeg = ffmpeg
         let png = dir.appendingPathComponent("input.png")
         let mp4 = dir.appendingPathComponent("input.mp4")
         if let src = CGImageSourceCreateWithURL(png as CFURL, nil) {
@@ -47,7 +59,7 @@ final class MCPServer {
                     "serverInfo": ["name": "quicksnap", "version": "1.0"],
                 ])
             case "tools/list":
-                reply(id, ["tools": video != nil ? Self.videoTools : Self.imageTools])
+                reply(id, ["tools": Self.tools(isVideo: isVideo)])
             case "tools/call":
                 let name = params["name"] as? String ?? ""
                 let args = params["arguments"] as? [String: Any] ?? [:]
@@ -77,9 +89,10 @@ final class MCPServer {
 
     private func call(_ name: String, _ a: [String: Any]) -> [String: Any] {
         do {
-            let content = video != nil ? try callVideo(name, a) : try callImage(name, a)
-            return ["content": content]
+            return ["content": try callTool(name, a)]
         } catch let e as ToolError {
+            return ["content": [text(e.message)], "isError": true]
+        } catch let e as FFmpeg.Failure {
             return ["content": [text(e.message)], "isError": true]
         } catch {
             return ["content": [text(error.localizedDescription)], "isError": true]
@@ -93,31 +106,45 @@ final class MCPServer {
         return ["type": "image", "data": data.base64EncodedString(), "mimeType": "image/jpeg"]
     }
 
-    // MARK: Image tools
+    // MARK: Coordinates
 
-    private var viewScale: Double {
-        guard let image else { return 1 }
-        return min(1, Self.viewEdge / Double(max(image.width, image.height)))
+    static func viewScale(_ size: CGSize) -> Double {
+        min(1, viewEdge / Double(max(size.width, size.height, 1)))
     }
 
-    private var viewSize: (w: Int, h: Int) {
-        guard let image else { return (0, 0) }
-        return (Int((Double(image.width) * viewScale).rounded()), Int((Double(image.height) * viewScale).rounded()))
+    /// Full-resolution size of the current image or video.
+    private func fullSize() throws -> CGSize {
+        if let image { return CGSize(width: image.width, height: image.height) }
+        return try videoInfo().size
+    }
+
+    private var viewScale: Double { (try? fullSize()).map(Self.viewScale) ?? 1 }
+
+    private func viewSize() throws -> (w: Int, h: Int) {
+        let s = try fullSize(), k = Self.viewScale(s)
+        return (Int((s.width * k).rounded()), Int((s.height * k).rounded()))
+    }
+
+    /// "2560×1600 (shown to you at 1280×800)": the real size, which only the ffmpeg tool needs.
+    private func sizeLine() throws -> String {
+        let s = try fullSize(), (w, h) = try viewSize()
+        let real = String(format: "%.0f×%.0f", s.width, s.height)
+        return w == Int(s.width) && h == Int(s.height) ? real : "\(real) (shown to you at \(w)×\(h))"
     }
 
     /// View rect -> full-resolution rect.
-    private func full(_ r: CGRect) -> CGRect {
-        let f = 1 / viewScale
+    private func full(_ r: CGRect, scale: Double? = nil) -> CGRect {
+        let f = 1 / (scale ?? viewScale)
         return CGRect(x: r.minX * f, y: r.minY * f, width: r.width * f, height: r.height * f)
     }
 
-    private func view(_ r: CGRect) -> CGRect {
-        CGRect(x: r.minX * viewScale, y: r.minY * viewScale, width: r.width * viewScale, height: r.height * viewScale)
+    private func fmt(_ r: CGRect) -> String {
+        String(format: "{x: %.0f, y: %.0f, w: %.0f, h: %.0f}", r.minX, r.minY, r.width, r.height)
     }
 
     private func rect(_ v: Any?) throws -> CGRect {
         guard let d = v as? [String: Any], let x = num(d["x"]), let y = num(d["y"]), let w = num(d["w"]), let h = num(d["h"]) else {
-            throw ToolError(message: "A region needs x, y, w, h (pixels in the image as you see it).")
+            throw ToolError(message: "A region needs x, y, w and h, in pixels of the image as you see it.")
         }
         return CGRect(x: x, y: y, width: w, height: h)
     }
@@ -129,118 +156,70 @@ final class MCPServer {
         var out = try (a["regions"] as? [Any] ?? []).map(rect)
         for id in a["text_ids"] as? [Any] ?? [] {
             guard let i = (id as? NSNumber)?.intValue, let r = textBoxes[i] else {
-                throw ToolError(message: "Unknown text id \(id). Call find_text first.")
+                throw ToolError(message: "There's no text id \(id). Call find_text first; ids only last until the next edit.")
             }
             out.append(r)
         }
-        guard !out.isEmpty else { throw ToolError(message: "Give `regions` and/or `text_ids`.") }
+        guard !out.isEmpty else { throw ToolError(message: "Say what to change: text_ids from find_text, or regions.") }
         return out
     }
 
-    private func current() throws -> CGImage {
-        guard let image else { throw ToolError(message: "No image loaded.") }
-        return image
-    }
+    // MARK: Tools shared by images and videos
 
-    /// Records an edit, saves it, and shows the model the result.
-    private func commit(_ new: CGImage, _ what: String) throws -> [[String: Any]] {
-        if let image { imageHistory.append(image) }
-        image = new
-        textBoxes = [:]
-        try save()
-        let (w, h) = viewSize
-        return [text("\(what) The image is now \(w)×\(h). Here's the result; check it."),
-                jpeg(ImageOps.resized(new, longEdge: Self.viewEdge))]
-    }
-
-    private func save() throws {
-        let out = dir.appendingPathComponent("output.png")
-        if imageHistory.isEmpty {
-            try? FileManager.default.removeItem(at: out)
-        } else if let image, let data = ImageOps.encode(image, as: .png) {
-            try data.write(to: out)
-        }
-    }
-
-    private func callImage(_ name: String, _ a: [String: Any]) throws -> [[String: Any]] {
-        let img = try current()
-        let (vw, vh) = viewSize
+    private func callTool(_ name: String, _ a: [String: Any]) throws -> [[String: Any]] {
         switch name {
         case "find_text":
-            return [text(try findText(in: img, query: a["query"] as? String, pattern: a["pattern"] as? String))]
+            let (img, at) = try still(a)
+            return [text(at + (try findText(in: img, query: a["query"] as? String, pattern: a["pattern"] as? String)))]
 
         case "find_faces":
+            let (img, at) = try still(a)
+            let s = Self.viewScale(CGSize(width: img.width, height: img.height))
+            let vw = Double(img.width) * s, vh = Double(img.height) * s
             let req = VNDetectFaceRectanglesRequest()
             try VNImageRequestHandler(cgImage: img).perform([req])
-            let faces = (req.results ?? []).map { obs -> String in
-                let r = visionRect(obs.boundingBox, vw, vh)
-                return String(format: "{x: %.0f, y: %.0f, w: %.0f, h: %.0f}", r.minX, r.minY, r.width, r.height)
-            }
-            return [text(faces.isEmpty ? "No faces found." : "Faces:\n" + faces.joined(separator: "\n"))]
+            let faces = (req.results ?? []).map { fmt(visionRect($0.boundingBox, vw, vh)) }
+            return [text(at + (faces.isEmpty ? "No faces found." : "Faces (pass these as regions):\n" + faces.joined(separator: "\n")))]
 
         case "zoom":
+            let (img, at) = try still(a)
             let r = try rect(a["region"])
             let crop = ImageOps.crop(img, to: full(r))
-            return [text(String(format: "Region x %.0f, y %.0f, w %.0f, h %.0f at higher resolution. Coordinates stay those of the full image.",
-                                r.minX, r.minY, r.width, r.height)),
+            return [text(at + "Close-up of \(fmt(r)). Positions are still those of the whole \(isVideo ? "frame" : "image")."),
                     jpeg(ImageOps.resized(crop, longEdge: 1024))]
 
+        case "ffmpeg":
+            return try runFFmpeg(a)
+
         case "blur", "redact", "highlight":
-            let pad = num(a["padding"]) ?? (name == "highlight" ? 6 : 3)
-            let ops = try regions(a).map { r -> EditOp in
-                let v = r.insetBy(dx: -pad, dy: -pad)
-                return EditOp(type: name, x: v.minX / Double(vw), y: v.minY / Double(vh), w: v.width / Double(vw), h: v.height / Double(vh))
-            }
-            let verb = ["blur": "Blurred", "redact": "Redacted", "highlight": "Highlighted"][name]!
-            return try commit(ImageOps.apply(ops, to: img), "\(verb) \(ops.count) region\(ops.count == 1 ? "" : "s").")
+            return try mark(name, a)
 
         case "crop":
-            let r = try rect(a["region"])
-            return try commit(ImageOps.crop(img, to: full(r)), "Cropped.")
-
-        case "rotate":
-            let deg = num(a["degrees"]) ?? 90
-            return try commit(ImageOps.apply([EditOp(type: "rotate", value: deg)], to: img), "Rotated \(Int(deg))°.")
-
-        case "scale":
-            let f = num(a["factor"]) ?? 1
-            return try commit(ImageOps.scale(img, factor: min(max(f, 0.05), 4)), "Scaled by \(f).")
-
-        case "arrow":
-            guard let from = a["from"] as? [String: Any], let to = a["to"] as? [String: Any],
-                  let fx = num(from["x"]), let fy = num(from["y"]), let tx = num(to["x"]), let ty = num(to["y"]) else {
-                throw ToolError(message: "arrow needs from {x,y} and to {x,y}.")
-            }
-            let f = 1 / viewScale
-            return try commit(ImageOps.arrow(on: img, from: CGPoint(x: fx * f, y: fy * f), to: CGPoint(x: tx * f, y: ty * f),
-                                             color: ImageOps.color(named: a["color"] as? String)), "Drew an arrow.")
-
-        case "label":
-            guard let t = a["text"] as? String, let x = num(a["x"]), let y = num(a["y"]) else {
-                throw ToolError(message: "label needs text, x, y.")
-            }
-            let f = 1 / viewScale
-            return try commit(ImageOps.label(on: img, text: t, at: CGPoint(x: x * f, y: y * f),
-                                             fontSize: (num(a["size"]) ?? 18) * f, color: ImageOps.color(named: a["color"] as? String)),
-                              "Added a label.")
+            let b = try box(try rect(a["region"]), pad: 0)
+            return try ffmpegEdit(filter: "crop=\(b.w):\(b.h):\(b.x):\(b.y)", args: [], what: "Cropped.")
 
         case "undo":
-            guard let prev = imageHistory.popLast() else { throw ToolError(message: "Nothing to undo.") }
-            image = prev
-            textBoxes = [:]
-            try save()
-            return [text("Undone. The image is now \(viewSize.w)×\(viewSize.h)."), jpeg(ImageOps.resized(prev, longEdge: Self.viewEdge))]
+            return try undo()
 
         case "done":
             return [text(try finish(a))]
 
         default:
-            throw ToolError(message: "Unknown tool \(name).")
+            return isVideo ? try callVideo(name, a) : try callImage(name, a)
         }
     }
 
-    private func visionRect(_ bb: CGRect, _ vw: Int, _ vh: Int) -> CGRect {
-        CGRect(x: bb.minX * Double(vw), y: (1 - bb.maxY) * Double(vh), width: bb.width * Double(vw), height: bb.height * Double(vh))
+    /// The image, or for a video the frame at `time` (with a "At 2.0s: " prefix).
+    private func still(_ a: [String: Any]) throws -> (CGImage, String) {
+        if let image { return (image, "") }
+        let info = try videoInfo()
+        let t = min(max(num(a["time"]) ?? 0, 0), info.duration)
+        guard let f = frame(at: t) else { throw ToolError(message: "Couldn't read a frame at \(t)s.") }
+        return (f, String(format: "At %.2fs: ", t))
+    }
+
+    private func visionRect(_ bb: CGRect, _ vw: Double, _ vh: Double) -> CGRect {
+        CGRect(x: bb.minX * vw, y: (1 - bb.maxY) * vh, width: bb.width * vw, height: bb.height * vh)
     }
 
     /// On-device OCR. With `query` / `pattern`, returns tight boxes around just the matches.
@@ -249,7 +228,8 @@ final class MCPServer {
         req.recognitionLevel = .accurate
         req.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: img).perform([req])
-        let (vw, vh) = viewSize
+        let s = Self.viewScale(CGSize(width: img.width, height: img.height))
+        let vw = Double(img.width) * s, vh = Double(img.height) * s
         let regex = try pattern.flatMap { p -> NSRegularExpression? in
             do { return try NSRegularExpression(pattern: p, options: [.caseInsensitive]) } catch {
                 throw ToolError(message: "Invalid pattern: \(error.localizedDescription)")
@@ -260,34 +240,34 @@ final class MCPServer {
         var lines: [String] = []
         for obs in req.results ?? [] {
             guard let cand = obs.topCandidates(1).first else { continue }
-            let s = cand.string
+            let str = cand.string
             var ranges: [Range<String.Index>] = []
             if let regex {
-                for m in regex.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
-                    if let r = Range(m.range, in: s) { ranges.append(r) }
+                for m in regex.matches(in: str, range: NSRange(str.startIndex..., in: str)) {
+                    if let r = Range(m.range, in: str) { ranges.append(r) }
                 }
             } else if let q, !q.isEmpty {
-                var from = s.startIndex
-                while let r = s.range(of: q, options: .caseInsensitive, range: from..<s.endIndex) {
+                var from = str.startIndex
+                while let r = str.range(of: q, options: .caseInsensitive, range: from..<str.endIndex) {
                     ranges.append(r)
                     from = r.upperBound
                 }
             } else {
-                ranges = [s.startIndex..<s.endIndex]
+                ranges = [str.startIndex..<str.endIndex]
             }
             for r in ranges {
                 guard let box = try? cand.boundingBox(for: r)?.boundingBox else { continue }
                 let v = visionRect(box, vw, vh)
                 let id = textBoxes.count + 1
                 textBoxes[id] = v
-                lines.append(String(format: "[%d] \"%@\" {x: %.0f, y: %.0f, w: %.0f, h: %.0f}",
-                                    id, String(s[r]), v.minX, v.minY, v.width, v.height))
+                lines.append("[\(id)] \"\(str[r])\" \(fmt(v))")
             }
         }
         if lines.isEmpty { return "No matching text found." }
         let cap = 300
-        let more = lines.count > cap ? "\n… \(lines.count - cap) more; pass query or pattern to narrow down." : ""
-        return "Text boxes (use their ids with blur/redact/highlight via text_ids):\n" + lines.prefix(cap).joined(separator: "\n") + more
+        let more = lines.count > cap ? "\n… \(lines.count - cap) more; use query or pattern to narrow it down." : ""
+        let moves = isVideo ? " These positions are for this moment only: if the text moves, check other times too." : ""
+        return "Found:\n" + lines.prefix(cap).joined(separator: "\n") + more + "\nPass the ids to blur, redact or highlight." + moves
     }
 
     private func finish(_ a: [String: Any]) throws -> String {
@@ -298,15 +278,194 @@ final class MCPServer {
         return "Saved. You're finished; reply with nothing else."
     }
 
+    private func undo() throws -> [[String: Any]] {
+        textBoxes = [:]
+        if isVideo {
+            guard let prev = videoHistory.last else { throw ToolError(message: "Nothing to undo.") }
+            try publishVideo(prev, edited: videoHistory.count > 1)
+            videoHistory.removeLast()
+            video = prev
+            videoMeta = nil
+            var out = [text("Undone. The video is now \(try sizeLine()), \(String(format: "%.1f", try videoInfo().duration))s. First frame:")]
+            if let f = frame(at: 0) { out.append(jpeg(ImageOps.resized(f, longEdge: Self.viewEdge))) }
+            return out
+        }
+        guard let prev = imageHistory.last else { throw ToolError(message: "Nothing to undo.") }
+        try publish(prev, edited: imageHistory.count > 1)
+        imageHistory.removeLast()
+        image = prev
+        return [text("Undone. The image is now \(try sizeLine())."), jpeg(ImageOps.resized(prev, longEdge: Self.viewEdge))]
+    }
+
+    // MARK: ffmpeg
+
+    private func runFFmpeg(_ a: [String: Any]) throws -> [[String: Any]] {
+        let filter = (a["filter"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let args = (a["args"] as? [Any] ?? []).map { ($0 as? NSNumber)?.stringValue ?? "\($0)" }
+        guard filter?.isEmpty == false || !args.isEmpty else {
+            throw ToolError(message: "Give a filter, args, or both.")
+        }
+        return try ffmpegEdit(filter: filter, args: args, previewTime: num(a["preview_time"]) ?? 0, what: "Done.")
+    }
+
+    /// Runs one ffmpeg pass on the current file and makes the result current.
+    private func ffmpegEdit(filter: String?, args: [String], previewTime: Double = 0, what: String) throws -> [[String: Any]] {
+        guard let ffmpeg else {
+            throw ToolError(message: "ffmpeg isn't available, so nothing can be edited. Tell the user QuickSnap couldn't find ffmpeg.")
+        }
+        editCount += 1
+        let fm = FileManager.default
+        // Each run gets its own folder holding only its input, so whatever ffmpeg is told to write
+        // (extra outputs included) can't touch the session's history or outputs.
+        let work = dir.appendingPathComponent("run-\(editCount)", isDirectory: true)
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: work) }
+        let ext = isVideo ? "mp4" : "png"
+        let input = work.appendingPathComponent("in.\(ext)")
+        if let video {
+            // A private copy, never a link: ffmpeg may be told to write over it. On APFS this is a cheap clone.
+            try fm.copyItem(at: video, to: input)
+        } else {
+            guard let image, let data = ImageOps.encode(image, as: .png) else { throw ToolError(message: "Couldn't write the image.") }
+            try data.write(to: input)
+        }
+        let argv = try FFmpeg.editArguments(input: input.lastPathComponent, output: "out.\(ext)", filter: filter, args: args,
+                                            videoCodec: isVideo ? videoCodec : nil)
+        let r = try FFmpeg.run(ffmpeg, argv, cwd: work, timeout: isVideo ? 120 : 30)
+        let out = work.appendingPathComponent("out.\(ext)")
+        if r.timedOut { throw ToolError(message: "That took too long and was stopped. Try something simpler.") }
+        guard r.status == 0, (try? out.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) ?? 0 > 0 else {
+            let tail = FFmpeg.tail(r.stderr)
+            throw ToolError(message: "ffmpeg failed:\n" + (tail.isEmpty ? "no output file" : tail))
+        }
+        if !isVideo {
+            guard let src = CGImageSourceCreateWithURL(out as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+                throw ToolError(message: "ffmpeg's output isn't a readable image.")
+            }
+            return try commit(img, what)
+        }
+        let dest = dir.appendingPathComponent("edit-\(editCount).mp4")
+        try fm.moveItem(at: out, to: dest)
+        return try commitVideo(dest, what, previewTime: previewTime)
+    }
+
+    /// A view-coordinate box (plus padding) as a full-resolution box with even numbers (needed for yuv420p).
+    private func box(_ r: CGRect, pad: Double) throws -> (x: Int, y: Int, w: Int, h: Int) {
+        let k = 1 / viewScale, size = try fullSize()
+        // Clamp in floating point first, so huge numbers can't overflow Int.
+        let f = CGRect(x: (r.minX - pad) * k, y: (r.minY - pad) * k, width: (r.width + 2 * pad) * k, height: (r.height + 2 * pad) * k)
+            .intersection(CGRect(origin: .zero, size: size))
+        guard !f.isNull, f.width > 0, f.height > 0 else { throw ToolError(message: "That area is outside the \(isVideo ? "frame" : "image").") }
+        // Round outward (start down, end up, both to even) so nothing asked for is left uncovered.
+        func span(_ lo: Double, _ hi: Double, _ limit: Int) -> (Int, Int) {
+            var a = Int(floor(lo)) & ~1, b = min(limit, (Int(ceil(hi)) + 1) & ~1)
+            if b - a < 2 { a = max(0, b - 2); b = min(limit, a + 2) } // one pixel at an odd edge: grow inward
+            return (a, b)
+        }
+        let (x0, x1) = span(f.minX, f.maxX, Int(size.width)), (y0, y1) = span(f.minY, f.maxY, Int(size.height))
+        return (x0, y0, x1 - x0, y1 - y0)
+    }
+
+    /// blur / redact / highlight: builds the ffmpeg filter so the model never has to.
+    private func mark(_ name: String, _ a: [String: Any]) throws -> [[String: Any]] {
+        let k = 1 / viewScale
+        let pad = num(a["padding"]) ?? (name == "highlight" ? 6 : 4)
+        let boxes = try regions(a).map { try box($0, pad: pad) }
+
+        let duration = isVideo ? try videoInfo().duration : 0
+        let from = max(num(a["from"]) ?? 0, 0)
+        let to = min(num(a["to"]) ?? duration, duration)
+        let whole = !isVideo || (from <= 0.01 && to >= duration - 0.01)
+        guard whole || to > from else { throw ToolError(message: "`to` has to be after `from`.") }
+        let enable = whole ? "" : String(format: ":enable='between(t,%.3f,%.3f)'", from, to)
+        let when = whole ? "" : String(format: " from %.1fs to %.1fs", from, to)
+
+        let filter: String
+        switch name {
+        case "blur":
+            // Strong enough that text stays unreadable; weaker blurs leave it legible.
+            let n = boxes.count
+            var parts = ["[0:v]split=\(n + 1)[v0]" + (1...n).map { "[c\($0)]" }.joined()]
+            for (i, b) in boxes.enumerated() {
+                let sigma = max(40, min(b.w, b.h) / 2)
+                parts.append("[c\(i + 1)]crop=\(b.w):\(b.h):\(b.x):\(b.y),gblur=sigma=\(sigma):steps=3[b\(i + 1)]")
+            }
+            for (i, b) in boxes.enumerated() {
+                let out = i == n - 1 ? "" : "[v\(i + 1)]"
+                parts.append("[v\(i)][b\(i + 1)]overlay=\(b.x):\(b.y)\(enable)\(out)")
+            }
+            filter = parts.joined(separator: ";")
+        default:
+            let style = name == "redact" ? "color=black:t=fill" : "color=red:t=\(max(3, Int((4 * k).rounded())))"
+            filter = boxes.map { "drawbox=x=\($0.x):y=\($0.y):w=\($0.w):h=\($0.h):\(style)\(enable)" }.joined(separator: ",")
+        }
+        let verb = ["blur": "Blurred", "redact": "Covered", "highlight": "Highlighted"][name]!
+        let what = "\(verb) \(boxes.count) area\(boxes.count == 1 ? "" : "s")\(when)."
+        return try ffmpegEdit(filter: filter, args: [], previewTime: whole ? 0 : (from + to) / 2, what: what)
+    }
+
+    // MARK: Image tools
+
+    private func current() throws -> CGImage {
+        guard let image else { throw ToolError(message: "No image loaded.") }
+        return image
+    }
+
+    /// Records an edit, saves it, and shows the model the result.
+    private func commit(_ new: CGImage, _ what: String) throws -> [[String: Any]] {
+        try publish(new, edited: true)
+        if let image { imageHistory.append(image) }
+        image = new
+        textBoxes = [:]
+        return [text("\(what) The image is now \(try sizeLine()). Here's the result; check it."),
+                jpeg(ImageOps.resized(new, longEdge: Self.viewEdge))]
+    }
+
+    /// Writes output.png (atomically), or removes it when there are no edits.
+    private func publish(_ img: CGImage, edited: Bool) throws {
+        let out = dir.appendingPathComponent("output.png")
+        guard edited else { try removeIfPresent(out); return }
+        guard let data = ImageOps.encode(img, as: .png) else { throw ToolError(message: "Couldn't save the image.") }
+        try data.write(to: out, options: .atomic)
+    }
+
+    private func callImage(_ name: String, _ a: [String: Any]) throws -> [[String: Any]] {
+        let img = try current()
+        let f = 1 / viewScale
+        switch name {
+        case "arrow":
+            guard let from = a["from"] as? [String: Any], let to = a["to"] as? [String: Any],
+                  let fx = num(from["x"]), let fy = num(from["y"]), let tx = num(to["x"]), let ty = num(to["y"]) else {
+                throw ToolError(message: "arrow needs from {x,y} and to {x,y}.")
+            }
+            return try commit(ImageOps.arrow(on: img, from: CGPoint(x: fx * f, y: fy * f), to: CGPoint(x: tx * f, y: ty * f),
+                                             color: ImageOps.color(named: a["color"] as? String)), "Drew an arrow.")
+
+        case "label":
+            guard let t = a["text"] as? String, let x = num(a["x"]), let y = num(a["y"]) else {
+                throw ToolError(message: "label needs text, x, y.")
+            }
+            return try commit(ImageOps.label(on: img, text: t, at: CGPoint(x: x * f, y: y * f),
+                                             fontSize: (num(a["size"]) ?? 18) * f, color: ImageOps.color(named: a["color"] as? String)),
+                              "Added a label.")
+
+        default:
+            throw ToolError(message: "Unknown tool \(name).")
+        }
+    }
+
     // MARK: Video tools
 
     private func videoInfo() throws -> (size: CGSize, duration: Double) {
+        if let videoMeta { return videoMeta }
         guard let video else { throw ToolError(message: "No video loaded.") }
         let sem = DispatchSemaphore(value: 0)
         var result: Result<(size: CGSize, duration: Double), Error> = .failure(ToolError(message: "Couldn't read the video."))
         Task.detached { do { result = .success(try await VideoOps.info(video)) } catch { result = .failure(error) }; sem.signal() }
         sem.wait()
-        return try result.get()
+        let info = try result.get()
+        videoMeta = info
+        return info
     }
 
     private func frame(at t: Double) -> CGImage? {
@@ -318,65 +477,77 @@ final class MCPServer {
         return img
     }
 
-    private func applyVideo(_ ops: [EditOp], _ what: String) throws -> [[String: Any]] {
-        guard let video else { throw ToolError(message: "No video loaded.") }
-        let dest = dir.appendingPathComponent("edit-\(videoHistory.count + 1).mp4")
-        let sem = DispatchSemaphore(value: 0)
-        var failure: Error?
-        Task.detached { do { try await VideoOps.apply(ops, to: video, dest: dest) } catch { failure = error }; sem.signal() }
-        sem.wait()
-        if let failure { throw failure }
-        videoHistory.append(video)
-        self.video = dest
-        try saveVideo()
-        let info = try videoInfo()
-        var out = [text(String(format: "%@ The video is now %.0f×%.0f, %.1fs. First frame:", what, info.size.width, info.size.height, info.duration))]
-        if let f = frame(at: 0) { out.append(jpeg(ImageOps.resized(f, longEdge: Self.viewEdge))) }
+    /// Makes `dest` the current video and shows the model a frame of it.
+    private func commitVideo(_ dest: URL, _ what: String, previewTime: Double = 0) throws -> [[String: Any]] {
+        let previous = video
+        let previousMeta = videoMeta
+        video = dest
+        videoMeta = nil
+        let info: (size: CGSize, duration: Double)
+        do { info = try videoInfo() } catch {
+            video = previous
+            videoMeta = previousMeta
+            throw ToolError(message: "The result isn't a readable video: \(error.localizedDescription)")
+        }
+        do { try publishVideo(dest, edited: true) } catch {
+            video = previous
+            videoMeta = previousMeta
+            throw error
+        }
+        if let previous { videoHistory.append(previous) }
+        textBoxes = [:]
+        let t = min(max(previewTime, 0), max(info.duration - 0.05, 0))
+        var out = [text(String(format: "%@ The video is now %@, %.1fs. Frame at %.1fs:", what, try sizeLine(), info.duration, t))]
+        if let f = frame(at: t) { out.append(jpeg(ImageOps.resized(f, longEdge: Self.viewEdge))) }
         return out
     }
 
-    private func saveVideo() throws {
+    private func removeIfPresent(_ url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        try FileManager.default.removeItem(at: url)
+    }
+
+    /// Makes output.mp4 a copy of `current` (or removes it when there are no edits), replacing it in one step.
+    private func publishVideo(_ current: URL, edited: Bool) throws {
+        let fm = FileManager.default
         let out = dir.appendingPathComponent("output.mp4")
-        try? FileManager.default.removeItem(at: out)
-        if !videoHistory.isEmpty, let video { try FileManager.default.copyItem(at: video, to: out) }
+        guard edited else { try removeIfPresent(out); return }
+        let staged = dir.appendingPathComponent("output.staged.mp4")
+        try? fm.removeItem(at: staged)
+        try fm.copyItem(at: current, to: staged)
+        if fm.fileExists(atPath: out.path) {
+            _ = try fm.replaceItemAt(out, withItemAt: staged)
+        } else {
+            try fm.moveItem(at: staged, to: out)
+        }
     }
 
     private func callVideo(_ name: String, _ a: [String: Any]) throws -> [[String: Any]] {
         let info = try videoInfo()
-        let scale = min(1, Self.viewEdge / Double(max(info.size.width, info.size.height)))
-        let vw = info.size.width * scale, vh = info.size.height * scale
         switch name {
         case "frame":
-            let t = min(max(num(a["time"]) ?? 0, 0), info.duration)
-            guard let f = frame(at: t) else { throw ToolError(message: "Couldn't read a frame at \(t)s.") }
-            return [text(String(format: "Frame at %.1fs (%.0f×%.0f):", t, vw, vh)), jpeg(ImageOps.resized(f, longEdge: Self.viewEdge))]
+            let (f, at) = try still(a)
+            return [text(at + "the frame:"), jpeg(ImageOps.resized(f, longEdge: Self.viewEdge))]
+
         case "trim":
-            let start = num(a["start"]) ?? 0, end = num(a["end"]) ?? info.duration
-            return try applyVideo([EditOp(type: "trim", start: start, end: end)], String(format: "Kept %.1fs–%.1fs.", start, end))
-        case "crop":
-            let r = try rect(a["region"])
-            return try applyVideo([EditOp(type: "crop", x: r.minX / vw, y: r.minY / vh, w: r.width / vw, h: r.height / vh)], "Cropped.")
-        case "scale":
-            let f = num(a["factor"]) ?? 1
-            return try applyVideo([EditOp(type: "scale", value: f)], "Scaled by \(f).")
-        case "undo":
-            guard let prev = videoHistory.popLast() else { throw ToolError(message: "Nothing to undo.") }
-            video = prev
-            try saveVideo()
-            return [text("Undone.")]
-        case "done":
-            return [text(try finish(a))]
+            let start = max(num(a["start"]) ?? 0, 0), end = min(num(a["end"]) ?? info.duration, info.duration)
+            guard end - start > 0.05 else { throw ToolError(message: "end has to be after start.") }
+            return try ffmpegEdit(filter: nil, args: ["-ss", String(format: "%.3f", start), "-to", String(format: "%.3f", end)],
+                                  what: String(format: "Kept %.1fs to %.1fs.", start, end))
+
         default:
             throw ToolError(message: "Unknown tool \(name).")
         }
     }
 
     // MARK: Tool definitions
+    //
+    // Written for the model: say what each tool is for and when to reach for it, not how it works.
 
     private static let region: [String: Any] = [
         "type": "object", "required": ["x", "y", "w", "h"],
         "properties": ["x": ["type": "number"], "y": ["type": "number"], "w": ["type": "number"], "h": ["type": "number"]],
-        "description": "Pixels in the image as you see it, origin top-left.",
+        "description": "A box in pixels of the image as you see it, from the top-left corner.",
     ]
     private static let point: [String: Any] = [
         "type": "object", "required": ["x", "y"], "properties": ["x": ["type": "number"], "y": ["type": "number"]],
@@ -384,66 +555,104 @@ final class MCPServer {
     private static let colorProp: [String: Any] = [
         "type": "string", "enum": ["red", "yellow", "green", "blue", "orange", "purple", "white", "black"], "description": "Default red.",
     ]
+    private static let timeProp: [String: Any] = ["type": "number", "description": "Seconds into the recording. Default 0."]
 
     private static func tool(_ name: String, _ description: String, _ props: [String: Any] = [:], required: [String] = []) -> [String: Any] {
         ["name": name, "description": description,
          "inputSchema": ["type": "object", "properties": props, "required": required]]
     }
 
-    private static let regionsProps: [String: Any] = [
-        "regions": ["type": "array", "items": region],
-        "text_ids": ["type": "array", "items": ["type": "integer"], "description": "Box ids from the last find_text."],
-        "padding": ["type": "number", "description": "Extra pixels around each region."],
-    ]
-
-    static let doneTool = tool("done", "Call once when finished, with one short sentence for the user about what you did (or why you couldn't).",
-                               ["message": ["type": "string"]], required: ["message"])
-
-    static let imageTools: [[String: Any]] = [
-        tool("find_text", "On-device OCR with exact boxes. Use `query` for literal text or `pattern` (regex) for kinds of text, e.g. emails. Without either, lists every line.",
-             ["query": ["type": "string"], "pattern": ["type": "string"]]),
-        tool("find_faces", "Exact boxes of faces in the image."),
-        tool("zoom", "See a region at higher resolution before acting on it.", ["region": region], required: ["region"]),
-        tool("blur", "Blur regions so their content can't be read.", regionsProps),
-        tool("redact", "Cover regions with solid black boxes.", regionsProps),
-        tool("highlight", "Draw red rounded rectangles around regions.", regionsProps),
-        tool("crop", "Keep only this region.", ["region": region], required: ["region"]),
-        tool("rotate", "Rotate clockwise.", ["degrees": ["type": "number", "enum": [90, 180, 270]]], required: ["degrees"]),
-        tool("scale", "Resize by a factor (0.5 = half).", ["factor": ["type": "number"]], required: ["factor"]),
-        tool("arrow", "Draw an arrow pointing at something; `to` is the tip.", ["from": point, "to": point, "color": colorProp], required: ["from", "to"]),
-        tool("label", "Add a short text label; x, y is its top-left corner.",
-             ["text": ["type": "string"], "x": ["type": "number"], "y": ["type": "number"],
-              "size": ["type": "number", "description": "Font size in pixels, default 18."], "color": colorProp],
-             required: ["text", "x", "y"]),
-        tool("undo", "Undo the last edit."),
-        doneTool,
-    ]
-
-    static let videoTools: [[String: Any]] = [
-        tool("frame", "See the frame at a time (seconds).", ["time": ["type": "number"]], required: ["time"]),
-        tool("trim", "Keep only the part from start to end (seconds).", ["start": ["type": "number"], "end": ["type": "number"]], required: ["start", "end"]),
-        tool("crop", "Keep only this region of the frame for the whole video.", ["region": region], required: ["region"]),
-        tool("scale", "Resize by a factor (0.5 = half).", ["factor": ["type": "number"]], required: ["factor"]),
-        tool("undo", "Undo the last edit."),
-        doneTool,
-    ]
-
-    /// Short system prompt; the tool descriptions carry the details.
-    static func instructions(isVideo: Bool, size: String) -> String {
-        if isVideo {
-            return """
-            You edit a screen recording for the user with the quicksnap tools. Frames you see are \(size); \
-            coordinates are pixels in them, origin top-left. Look at frames before cutting. Make only the edits \
-            asked for, then call done with one short sentence. Blur, redact and annotations aren't supported for \
-            videos; say so in done.
-            """
+    /// What to blur, redact or highlight; for videos also when.
+    private static func markProps(video: Bool) -> [String: Any] {
+        var p: [String: Any] = [
+            "text_ids": ["type": "array", "items": ["type": "integer"], "description": "Ids from find_text. Use these for text."],
+            "regions": ["type": "array", "items": region, "description": "Boxes, for anything that isn't text, or from find_faces."],
+            "padding": ["type": "number", "description": "Extra space around each area, in pixels. Optional."],
+        ]
+        if video {
+            p["from"] = ["type": "number", "description": "Start, in seconds. Leave out to start at the beginning."]
+            p["to"] = ["type": "number", "description": "End, in seconds. Leave out to go to the end."]
         }
+        return p
+    }
+
+    private static func markTools(video: Bool) -> [[String: Any]] {
+        let when = video ? " Use from and to if it's only on screen for part of the recording." : ""
+        return [
+            tool("blur", "Blur things so they can't be read, like emails, names or keys." + when, markProps(video: video)),
+            tool("redact", "Cover things with solid black boxes." + when, markProps(video: video)),
+            tool("highlight", "Draw a red outline around things to point them out." + when, markProps(video: video)),
+        ]
+    }
+
+    private static let doneTool = tool("done", "Call this once at the end, with one short sentence for the user about what you did, or why you couldn't.",
+                                       ["message": ["type": "string"]], required: ["message"])
+    private static let undoTool = tool("undo", "Undo the last edit.")
+
+    private static func findTextTool(video: Bool) -> [String: Any] {
+        var props: [String: Any] = [
+            "query": ["type": "string", "description": "Words to look for."],
+            "pattern": ["type": "string", "description": "A regex, for kinds of text like emails or phone numbers."],
+        ]
+        if video { props["time"] = timeProp }
+        let what = video ? "Find text in the frame at a moment of the recording" : "Find text in the image"
+        return tool("find_text", what + " and get its exact position. Use this before blurring, covering or highlighting text, "
+                    + "and pass its ids on: they're exact, guessed boxes aren't. Leave out query and pattern to list all text.", props)
+    }
+
+    private static func ffmpegTool(video: Bool) -> [String: Any] {
+        var props: [String: Any] = [
+            "filter": ["type": "string", "description": "An ffmpeg filtergraph. The input is [0:v]" + (video ? ", audio [0:a]." : ".")],
+            "args": ["type": "array", "items": ["type": "string"],
+                     "description": "Extra output options, e.g. " + (video ? #"["-an"] to drop the sound."# : #"["-vf", "transpose=1"]."#)],
+        ]
+        if video { props["preview_time"] = ["type": "number", "description": "Which moment of the result to show you. Default 0."] }
+        let examples = video
+            ? "changing speed (setpts=PTS/2, with -an), resizing (scale=iw/2:-2) or adjusting colours"
+            : "rotating (transpose=1 turns it right), flipping, resizing (scale=iw/2:-1) or adjusting colours"
+        return tool("ffmpeg", "Run ffmpeg for anything the other tools don't do, such as \(examples). "
+                    + "QuickSnap supplies the input and output files. Pixel positions here are the real size, "
+                    + "which edit results tell you, not the size you see.", props)
+    }
+
+    static func tools(isVideo: Bool) -> [[String: Any]] {
+        if isVideo {
+            var list: [[String: Any]] = [
+                tool("frame", "Look at the recording at a moment.", ["time": timeProp], required: ["time"]),
+                findTextTool(video: true),
+                tool("find_faces", "Find faces in the frame at a moment and get their boxes.", ["time": timeProp]),
+                tool("zoom", "Look closer at part of a frame, for small details.", ["region": region, "time": timeProp], required: ["region"]),
+            ]
+            list += markTools(video: true) + [
+                tool("trim", "Keep only the part between start and end, in seconds.",
+                     ["start": ["type": "number"], "end": ["type": "number"]], required: ["start", "end"]),
+                tool("crop", "Keep only this part of the frame, for the whole recording.", ["region": region], required: ["region"]),
+                ffmpegTool(video: true),
+            ]
+            return list + [undoTool, doneTool]
+        }
+        let list: [[String: Any]] = [
+            findTextTool(video: false),
+            tool("find_faces", "Find faces in the image and get their boxes."),
+            tool("zoom", "Look closer at part of the image, for small details.", ["region": region], required: ["region"]),
+        ] + markTools(video: false) + [
+            tool("arrow", "Draw an arrow pointing at something. `to` is where the tip goes.", ["from": point, "to": point, "color": colorProp], required: ["from", "to"]),
+            tool("label", "Add a short text label. x and y are its top-left corner.",
+                 ["text": ["type": "string"], "x": ["type": "number"], "y": ["type": "number"],
+                  "size": ["type": "number", "description": "Font size. Default 18."], "color": colorProp],
+                 required: ["text", "x", "y"]),
+            tool("crop", "Keep only this part of the image.", ["region": region], required: ["region"]),
+            ffmpegTool(video: false),
+        ]
+        return list + [undoTool, doneTool]
+    }
+
+    /// The system prompt: the job and how to work. The tools explain themselves.
+    static func instructions(isVideo: Bool) -> String {
+        let thing = isVideo ? "screen recording" : "screenshot"
         return """
-        You edit a screenshot for the user with the quicksnap tools. The image you see is \(size); all coordinates \
-        are pixels in it, origin top-left. To act on text, call find_text first (query for literal text, pattern for \
-        kinds like emails or phone numbers) and pass its ids to blur/redact/highlight: those boxes are exact, your \
-        estimates aren't. Use zoom when something is small. Each edit returns the result: check it and undo or fix \
-        mistakes. Make only the edits asked for, then call done with one short sentence.
+        You edit a \(thing) for the user. Make only the changes they ask for. Each edit shows you the result: check it, \
+        and undo or fix anything that's off. When you're finished, call done with one short sentence for the user.
         """
     }
 }

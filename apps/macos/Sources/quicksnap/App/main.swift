@@ -5,8 +5,13 @@ signal(SIGPIPE, SIG_IGN)
 
 // MCP server the claude / codex CLI starts for an AI edit (see MCPServer).
 let args = CommandLine.arguments
+//   quicksnap --mcp <session-dir> [--ffmpeg <path|none>]   (without --ffmpeg it's looked up)
 if args.count >= 3, args[1] == "--mcp" {
-    MCPServer(dir: URL(fileURLWithPath: args[2], isDirectory: true)).run()
+    var ffmpeg = FFmpeg.locate()
+    if let i = args.firstIndex(of: "--ffmpeg"), i + 1 < args.count {
+        ffmpeg = args[i + 1] == "none" ? nil : args[i + 1]
+    }
+    MCPServer(dir: URL(fileURLWithPath: args[2], isDirectory: true), ffmpeg: ffmpeg).run()
 }
 
 // Headless AI edit, for testing without the UI:

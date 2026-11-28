@@ -50,12 +50,11 @@ enum AIEditor {
 
         // What the model sees first: the image (or a few frames) at "view" size.
         var jpegs: [Data] = []
-        let size: String
+        let size: CGSize
         var description: String
         if isVideo {
             let info = try await VideoOps.info(input)
-            let s = min(1, MCPServer.viewEdge / Double(max(info.size.width, info.size.height)))
-            size = String(format: "%.0f×%.0f", info.size.width * s, info.size.height * s)
+            size = info.size
             let frames = await VideoOps.sampleFrames(input, duration: info.duration)
             jpegs = frames.compactMap { ImageOps.encode(ImageOps.resized($0.1, longEdge: MCPServer.viewEdge), as: .jpeg, quality: 0.8) }
             description = String(format: "Screen recording, %.1fs. Frames attached, in order, at %@.", info.duration,
@@ -64,27 +63,36 @@ enum AIEditor {
             guard let src = CGImageSourceCreateWithURL(input as CFURL, nil),
                   let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw AIError.failed("Couldn't read the image.") }
             let small = ImageOps.resized(img, longEdge: MCPServer.viewEdge)
-            size = "\(small.width)×\(small.height)"
+            size = CGSize(width: img.width, height: img.height)
             jpegs = [ImageOps.encode(small, as: .jpeg, quality: 0.8)].compactMap { $0 }
             description = "Screenshot."
         }
-        description += "\nInstruction: \(instruction)"
-        let system = MCPServer.instructions(isVideo: isVideo, size: size)
+        let k = MCPServer.viewScale(size)
+        description += String(format: " Shown to you at %.0f×%.0f.\nInstruction: %@",
+                              (size.width * k).rounded(), (size.height * k).rounded(), instruction)
+        // Every edit runs on ffmpeg, so stop here (before starting the model) if it's missing.
+        guard let ffmpeg = FFmpeg.locate(searchPath: loginPATH) else {
+            try? FileManager.default.removeItem(at: dir)
+            throw AIError.failed("AI edits need ffmpeg, which QuickSnap couldn't find. Install it with `brew install ffmpeg`.")
+        }
+        let system = MCPServer.instructions(isVideo: isVideo)
         let server = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        // The MCP server gets the ffmpeg we found, so both use the same binary.
+        let serverArgs = ["--mcp", dir.path, "--ffmpeg", ffmpeg]
 
         let finalText: String
         do {
         switch provider {
         case .claude:
             finalText = try await runClaude(binary: binary, model: model, system: system, text: description,
-                                            jpegs: jpegs, server: server, dir: dir)
+                                            jpegs: jpegs, server: server, serverArgs: serverArgs, dir: dir)
         case .codex:
             finalText = try await runCodex(binary: binary, model: model, text: system + "\n\n" + description,
-                                           jpegs: jpegs, server: server, dir: dir)
+                                           jpegs: jpegs, server: server, serverArgs: serverArgs, dir: dir)
         case .acp:
             // ACP has no system prompt, so the instructions lead the user message.
-            finalText = try await ACPSession.edit(agent: acpAgent!, model: model,
-                                                  text: system + "\n\n" + description, jpegs: jpegs, server: server, dir: dir)
+            finalText = try await ACPSession.edit(agent: acpAgent!, model: model, text: system + "\n\n" + description,
+                                                  jpegs: jpegs, server: server, serverArgs: serverArgs, dir: dir)
         }
         } catch {
             try? FileManager.default.removeItem(at: dir)
@@ -103,7 +111,7 @@ enum AIEditor {
     }
 
     private static func runClaude(binary: String, model: String, system: String, text: String, jpegs: [Data],
-                                  server: String, dir: URL) async throws -> String {
+                                  server: String, serverArgs: [String], dir: URL) async throws -> String {
         var content: [[String: Any]] = jpegs.map {
             ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": $0.base64EncodedString()]]
         }
@@ -112,7 +120,7 @@ enum AIEditor {
         var stdin = try JSONSerialization.data(withJSONObject: message)
         stdin.append(0x0A)
         let mcp = try JSONSerialization.data(withJSONObject: [
-            "mcpServers": ["quicksnap": ["command": server, "args": ["--mcp", dir.path]]],
+            "mcpServers": ["quicksnap": ["command": server, "args": serverArgs]],
         ])
         let args = [
             "-p", "--model", model,
@@ -137,7 +145,7 @@ enum AIEditor {
     }
 
     private static func runCodex(binary: String, model: String, text: String, jpegs: [Data],
-                                 server: String, dir: URL) async throws -> String {
+                                 server: String, serverArgs: [String], dir: URL) async throws -> String {
         let outURL = dir.appendingPathComponent("last-message.txt")
         func toml(_ s: String) -> String {
             "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
@@ -146,7 +154,7 @@ enum AIEditor {
             "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "-s", "read-only",
             "-m", model, "-c", "model_reasoning_effort=\"low\"",
             "-c", "mcp_servers.quicksnap.command=\(toml(server))",
-            "-c", "mcp_servers.quicksnap.args=[\(toml("--mcp")), \(toml(dir.path))]",
+            "-c", "mcp_servers.quicksnap.args=[\(serverArgs.map(toml).joined(separator: ", "))]",
             "-c", "mcp_servers.quicksnap.default_tools_approval_mode=\"approve\"",
             "-o", outURL.path,
         ]

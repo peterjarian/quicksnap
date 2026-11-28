@@ -570,7 +570,7 @@ enum ACPSession {
 
     /// One AI edit through an ACP agent: QuickSnap's MCP server is passed to the session,
     /// tool permissions are granted for QuickSnap's tools only, and the reply text is returned.
-    static func edit(agent: ACPAgent, model: String, text: String, jpegs: [Data], server: String, dir: URL) async throws -> String {
+    static func edit(agent: ACPAgent, model: String, text: String, jpegs: [Data], server: String, serverArgs: [String], dir: URL) async throws -> String {
         let provider = AIProvider.acp(agent.id)
         let conn = try ACPConnection(try ACPInstaller.launch(for: agent), cwd: dir)
         defer { conn.close() }
@@ -592,7 +592,7 @@ enum ACPSession {
             let caps = (initResult["agentCapabilities"] as? [String: Any])?["promptCapabilities"] as? [String: Any]
             let images = caps?["image"] as? Bool == true
 
-            let mcp: [String: Any] = ["name": "quicksnap", "command": server, "args": ["--mcp", dir.path], "env": [Any]()]
+            let mcp: [String: Any] = ["name": "quicksnap", "command": server, "args": serverArgs, "env": [Any]()]
             let session: [String: Any]
             do {
                 session = try await conn.request("session/new", ["cwd": dir.path, "mcpServers": [mcp]], timeout: 60)
@@ -657,7 +657,7 @@ enum ACPSession {
         }
     }
 
-    private static let ourTools = Set((MCPServer.imageTools + MCPServer.videoTools).compactMap { $0["name"] as? String })
+    private static let ourTools = Set((MCPServer.tools(isVideo: false) + MCPServer.tools(isVideo: true)).compactMap { $0["name"] as? String })
     /// A whole tool identity, nothing else around it: "mcp__quicksnap__blur", "quicksnap__blur",
     /// "quicksnap: blur", "quicksnap.blur", "quicksnap/blur".
     private static let toolPattern = try! NSRegularExpression(pattern: "^(?:mcp__)?quicksnap(?:__|\\.|/|: ?)([a-z_]+)$")

@@ -123,6 +123,7 @@ private struct CaptureCard: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 14))
                     .focused($focused)
+                    .focusEffectDisabled()
                     .disabled(session.busy)
                     .onSubmit { session.submitPrompt() }
                     .opacity(session.busy ? 0 : 1)
@@ -141,7 +142,8 @@ private struct CaptureCard: View {
                 .help("Undo last edit")
             }
             if !session.prompt.isEmpty && !session.busy {
-                Keycap("↩")
+                SubmitButton(action: session.submitPrompt)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
         }
         .padding(.horizontal, 12)
@@ -152,10 +154,11 @@ private struct CaptureCard: View {
             if session.busy {
                 GlowStroke(cornerRadius: 11, lineWidth: 1.5)
             } else {
-                shape.strokeBorder(focused ? Color.accentColor.opacity(0.7) : .primary.opacity(0.08), lineWidth: focused ? 1.5 : 1)
+                shape.strokeBorder(.primary.opacity(focused ? 0.16 : 0.08), lineWidth: 1)
             }
         }
         .animation(.easeInOut(duration: 0.3), value: session.busy)
+        .animation(.snappy(duration: 0.2), value: session.prompt.isEmpty)
     }
 
     @ViewBuilder private var status: some View {
@@ -262,16 +265,34 @@ extension View {
     }
 }
 
-private struct Keycap: View {
-    let text: String
-    init(_ text: String) { self.text = text }
+/// Round Liquid Glass send button shown once there's a prompt (↩ also submits).
+private struct SubmitButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+
     var body: some View {
-        Text(text)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
-            .frame(height: 20)
-            .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
+        Button(action: action) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.primary)
+                .frame(width: 26, height: 26)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .submitGlass()
+        .scaleEffect(hovering ? 1.06 : 1)
+        .onHover { h in withAnimation(.snappy(duration: 0.15)) { hovering = h } }
+        .help("Apply edit (↩)")
+    }
+}
+
+private extension View {
+    @ViewBuilder func submitGlass() -> some View {
+        if #available(macOS 26, *) {
+            self.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            self.glass(in: Circle())
+        }
     }
 }
 

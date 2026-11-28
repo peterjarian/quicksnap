@@ -95,7 +95,7 @@ const jsonLd = {
 ---
 
 <Base
-  title="QuickSnap: Mac screenshots you can edit with a sentence"
+  title="QuickSnap: Mac screenshots and recordings in an instant"
   description="A free, open-source macOS menu-bar app for screenshots and screen recordings. Tap both ⌘ keys to capture, then blur, crop or trim by just describing it."
 >
   <script slot="head" type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
@@ -112,10 +112,10 @@ const jsonLd = {
 
   <main>
     <section class="hero wrap">
-      <h1>Screenshots you can edit <em>with a sentence.</em></h1>
+      <h1>Screenshots and recordings <em>in an instant.</em></h1>
       <p class="lede">
-        Tap both <span class="k">⌘</span> keys for a screenshot. Hold them to record your
-        screen. Then just type what to change.
+        Tap both <span class="k">⌘</span> keys to capture, hold them to record, and just
+        type whatever you want changed.
       </p>
       <div class="cta">
         <a class="button primary" href={download}>
@@ -149,10 +149,12 @@ const jsonLd = {
               </span>
             ))
           }
+          <span class="chip more">+40</span>
         </span>
         <p id="byo-title">
           Works with <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Gemini CLI</strong> and
-          40+ other coding agents you’re already signed into. No API key.
+          40+ other coding agents, using the account you’re already signed into, so there’s no API
+          key to set up.
         </p>
       </div>
     </section>
@@ -347,14 +349,15 @@ const jsonLd = {
   }
   .byo-line {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 18px;
-    max-width: 760px;
+    gap: 20px;
+    max-width: 620px;
     margin: 0 auto;
   }
   .byo-line p {
     margin: 0;
+    text-align: center;
     color: var(--ink-2);
     font-size: 1.1rem;
     line-height: 1.45;
@@ -382,6 +385,13 @@ const jsonLd = {
   }
   .chip:first-child {
     margin-left: 0;
+  }
+  .chip.more {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
   }
   .agent-icon {
     width: 20px;
@@ -499,10 +509,6 @@ const jsonLd = {
     }
     .hero {
       padding-top: 48px;
-    }
-    .byo-line {
-      flex-direction: column;
-      text-align: center;
     }
     .footer {
       background-size: calc(100% - 32px) 1px;

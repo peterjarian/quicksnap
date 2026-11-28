@@ -4,6 +4,7 @@ import Screen from "./Screen.astro";
 
 <div class="demo" id="demo" data-scene="shot" data-step="desk" data-hl="0">
   <div class="scenes" role="tablist" aria-label="Demo">
+    <span class="scene-thumb" aria-hidden="true"></span>
     <button class="scene-tab" role="tab" data-scene="shot" aria-selected="true">
       <span class="scene-name">Screenshot</span>
       <span class="scene-keys">tap ⌘⌘</span>
@@ -128,6 +129,8 @@ import Screen from "./Screen.astro";
   const timer = q(".timer");
   const dur = q(".dur");
   const tabs = demo.querySelectorAll<HTMLButtonElement>(".scene-tab");
+  const scenes = q(".scenes");
+  const thumb = q(".scene-thumb");
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   // Scale the fixed-size canvas to the available width.
@@ -167,7 +170,20 @@ import Screen from "./Screen.astro";
     timer.textContent = "0:00";
     dur.textContent = "0:04";
     tabs.forEach((t) => t.setAttribute("aria-selected", String(t.dataset.scene === scene)));
+    moveThumb();
   }
+
+  // Slide the white pill under the selected tab.
+  function moveThumb() {
+    const sel = demo.querySelector<HTMLElement>('.scene-tab[aria-selected="true"]');
+    if (!sel) return;
+    thumb.style.transform = `translateX(${sel.offsetLeft}px)`;
+    thumb.style.width = `${sel.offsetWidth}px`;
+  }
+  new ResizeObserver(moveThumb).observe(scenes);
+  moveThumb();
+  // Place it without animating on load, then let later changes slide.
+  requestAnimationFrame(() => requestAnimationFrame(() => thumb.classList.add("is-ready")));
 
   async function type(text: string, id: number) {
     for (const ch of text) {
@@ -280,11 +296,14 @@ import Screen from "./Screen.astro";
 
 <style is:global>
   .demo {
+    -webkit-user-select: none;
+    user-select: none;
     --s: 1;
   }
 
   /* Scene switch */
   .scenes {
+    position: relative;
     display: flex;
     justify-content: center;
     gap: 6px;
@@ -295,7 +314,24 @@ import Screen from "./Screen.astro";
     background: var(--paper-2);
     box-shadow: inset 0 0 0 1px var(--line);
   }
+  .scene-thumb {
+    position: absolute;
+    top: 5px;
+    left: 0;
+    height: 40px;
+    border-radius: 999px;
+    background: var(--card);
+    box-shadow:
+      0 1px 2px rgb(0 0 0 / 0.08),
+      0 0 0 1px var(--line);
+  }
+  .scene-thumb.is-ready {
+    transition:
+      transform 0.35s cubic-bezier(0.3, 0.7, 0.2, 1),
+      width 0.35s cubic-bezier(0.3, 0.7, 0.2, 1);
+  }
   .scene-tab {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -309,17 +345,10 @@ import Screen from "./Screen.astro";
     font-weight: 500;
     color: var(--ink-2);
     cursor: pointer;
-    transition:
-      background 0.2s,
-      color 0.2s,
-      box-shadow 0.2s;
+    transition: color 0.2s;
   }
   .scene-tab[aria-selected="true"] {
-    background: var(--card);
     color: var(--ink);
-    box-shadow:
-      0 1px 2px rgb(0 0 0 / 0.08),
-      0 0 0 1px var(--line);
   }
   .scene-keys {
     font-size: 13px;
@@ -371,8 +400,6 @@ import Screen from "./Screen.astro";
     height: 26px;
     padding: 0 16px;
     background: rgb(255 255 255 / 0.4);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
     font-size: 13px;
     color: #1d1d1f;
   }
@@ -939,6 +966,9 @@ import Screen from "./Screen.astro";
   }
 
   @media (max-width: 760px) {
+    .scene-thumb {
+      height: 36px;
+    }
     .scene-tab {
       height: 36px;
       padding: 0 12px;

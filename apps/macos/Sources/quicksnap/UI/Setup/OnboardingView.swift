@@ -88,7 +88,6 @@ private struct WelcomePage: View {
             Button(action: onStart) {
                 Text("Get Started").font(.headline).frame(width: 220, height: 30)
             }
-            .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .keyboardShortcut(.defaultAction)
             Text("Takes about a minute.").font(.caption).foregroundStyle(.secondary)
@@ -214,7 +213,6 @@ private struct PermissionsPage: View {
                         asked.insert(p)
                         Permissions.request(p) { refresh() }
                     }
-                    .buttonStyle(.borderedProminent)
                 }
             }
         }

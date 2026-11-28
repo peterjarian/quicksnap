@@ -190,7 +190,7 @@ struct SettingsView: View {
             .frame(height: 30)
             .background(.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             HStack {
-                Link("Install guide", destination: p.installURL)
+                Link("Install guide", destination: p.installURL).buttonStyle(.link)
                 Spacer()
                 Button("Locate…") { showInstallHelp = false; locate() }
                 Button("Check Again") { showInstallHelp = false; ai.refresh(full: true) }

@@ -1,161 +1,187 @@
 ---
 import Base from "../layouts/Base.astro";
+import Demo from "../components/Demo.astro";
 
 const repo = "https://github.com/peterjarian/quicksnap";
 const download = `${repo}/releases/latest`;
-
-const features = [
-  {
-    keys: "⌘ ⌘",
-    title: "Tap for a screenshot",
-    body: "Tap both Command keys. The screenshot is saved and already on your clipboard.",
-  },
-  {
-    keys: "⌘ ⌘ hold",
-    title: "Hold to record",
-    body: "Hold them for a second and recording starts. Tap again to stop. No menus, no region picking.",
-  },
-  {
-    keys: "↩",
-    title: "Edit with a sentence",
-    body: "“Blur the email addresses.” “Trim the first 2 seconds.” Type it, press return, done.",
-  },
-];
 ---
 
 <Base
   title="QuickSnap: screenshots you can edit with a sentence"
   description="A tiny macOS menu-bar app. Tap both ⌘ keys for a screenshot, hold them to record, and edit the result by just describing it."
 >
-  <header class="nav">
+  <header class="nav wrap">
     <a class="brand" href="/">
-      <img src="/icon.png" alt="" width="28" height="28" />
+      <img src="/icon.png" alt="" width="26" height="26" />
       QuickSnap
     </a>
-    <a class="nav-link" href={repo}>GitHub</a>
+    <nav>
+      <a href={repo}>GitHub</a>
+      <a class="pill" href={download}>Download</a>
+    </nav>
   </header>
 
   <main>
-    <section class="hero">
-      <img class="hero-icon" src="/icon.png" alt="QuickSnap icon" width="112" height="112" />
-      <h1>Screenshots you can<br />edit with a sentence.</h1>
+    <section class="hero wrap">
+      <h1>Screenshots you can edit <em>with a sentence.</em></h1>
       <p class="lede">
-        Tap both <kbd>⌘</kbd> keys for a screenshot, hold them to record. Then just say what to
-        change. QuickSnap lives in your menu bar and stays out of the way.
+        Tap both <span class="k">⌘</span> keys for a screenshot. Hold them to record your
+        screen. Then just type what to change.
       </p>
       <div class="cta">
-        <a class="button primary" href={download}>Download for Mac</a>
+        <a class="button primary" href={download}>
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"
+            ><path
+              fill="currentColor"
+              d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.4 1.2 9.8.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8 1.5 0 1.9.8 3.2.8 1.3 0 2.2-1.2 3-2.4.9-1.4 1.3-2.7 1.3-2.8 0 0-2.5-1-2.5-3.9zM14 5.5c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4z"
+            ></path></svg
+          >
+          Download for Mac
+        </a>
         <a class="button" href={repo}>View source</a>
       </div>
-      <p class="fine">Free and open source · macOS 15 or later</p>
+      <p class="fine">Free &amp; open source · macOS 15 or later</p>
     </section>
 
-    <section class="shot">
-      <img src="/popup.png" alt="The QuickSnap popup with an AI edit typed in" width="560" height="406" />
+    <section class="stage-wrap wrap" aria-label="Demo: a screenshot and a screen recording, each edited with a sentence">
+      <Demo />
     </section>
 
-    <section class="features">
-      {
-        features.map((f) => (
-          <article class="card">
-            <span class="keys">{f.keys}</span>
-            <h2>{f.title}</h2>
-            <p>{f.body}</p>
-          </article>
-        ))
-      }
+    <section class="byo wrap" aria-labelledby="byo-title">
+      <p class="byo-lead" id="byo-title">Edits run on the AI you’re already signed into</p>
+      <div class="byo-logos">
+        <span class="logo"><img src="/logos/claude.svg" alt="" width="34" height="34" />Claude Code</span>
+        <span class="or">or</span>
+        <span class="logo"><img src="/logos/openai.svg" alt="" width="34" height="34" />Codex</span>
+      </div>
+      <p class="byo-sub">No API key, no extra subscription.</p>
     </section>
 
-    <section class="ai">
-      <h2>AI edits, without another subscription.</h2>
-      <p>
-        Edits run through the <code>claude</code> or <code>codex</code> CLI you're already signed
-        into, so there's no API key to paste. The model decides <em>where</em>; QuickSnap finds
-        text and faces on-device with Apple Vision and does the blurring, redacting, cropping and
-        trimming locally at full resolution.
-      </p>
-    </section>
   </main>
 
-  <footer class="footer">
+  <footer class="footer wrap">
     <span>QuickSnap · MIT licensed</span>
     <a href={repo}>GitHub</a>
   </footer>
 </Base>
 
-<style>
-  .nav,
-  main,
-  .footer {
-    max-width: 1040px;
+<style is:global>
+  .wrap {
+    max-width: 1120px;
     margin: 0 auto;
-    padding: 0 24px;
+    padding: 0 28px;
   }
 
+  em {
+    font-family: var(--serif);
+    font-style: italic;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+  }
+
+  .k {
+    display: inline-grid;
+    place-items: center;
+    min-width: 1.6em;
+    height: 1.5em;
+    padding: 0 0.3em;
+    border-radius: 0.35em;
+    background: var(--card);
+    border: 1px solid var(--line);
+    box-shadow: 0 1.5px 0 var(--line);
+    font-size: 0.9em;
+    line-height: 1;
+    vertical-align: 0.05em;
+    color: var(--ink);
+  }
+
+  /* Nav */
   .nav {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 72px;
+    height: 76px;
   }
-
   .brand {
     display: flex;
     align-items: center;
     gap: 10px;
     font-weight: 600;
+    letter-spacing: -0.01em;
     text-decoration: none;
   }
-
-  .nav-link {
-    color: var(--muted);
-    text-decoration: none;
+  .brand img {
+    border-radius: 7px;
+  }
+  .nav nav {
+    display: flex;
+    align-items: center;
+    gap: 28px;
     font-size: 15px;
   }
-  .nav-link:hover {
-    color: var(--text);
+  .nav nav a {
+    color: var(--ink-2);
+    text-decoration: none;
+    transition: color 0.15s;
+  }
+  .nav nav a:hover {
+    color: var(--ink);
+  }
+  .nav nav .pill {
+    color: var(--paper);
+    background: var(--ink);
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-weight: 500;
+  }
+  .nav nav .pill:hover {
+    color: var(--paper);
+    background: #2b2a28;
   }
 
+  /* Hero */
   .hero {
+    padding-top: 88px;
+    padding-bottom: 56px;
     text-align: center;
-    padding: 72px 0 48px;
   }
-
-  .hero-icon {
-    margin: 0 auto 28px;
-    filter: drop-shadow(0 20px 40px rgb(0 0 0 / 0.6));
-  }
-
   h1 {
-    font-size: clamp(2.4rem, 6vw, 4rem);
-    line-height: 1.05;
-    letter-spacing: -0.035em;
-    margin: 0 0 20px;
+    font-size: clamp(2.8rem, 7.4vw, 5.6rem);
+    line-height: 0.98;
+    letter-spacing: -0.045em;
+    font-weight: 600;
+    margin: 0 auto 26px;
+    max-width: 15ch;
+    text-wrap: balance;
   }
-
+  h1 em {
+    font-size: 1.08em;
+    letter-spacing: -0.02em;
+  }
   .lede {
-    max-width: 560px;
+    max-width: 540px;
     margin: 0 auto;
-    color: var(--muted);
-    font-size: 1.15rem;
+    color: var(--ink-2);
+    font-size: 1.18rem;
+    line-height: 1.5;
+    text-wrap: balance;
   }
-
   .cta {
     display: flex;
-    gap: 12px;
+    gap: 10px;
     justify-content: center;
     flex-wrap: wrap;
     margin-top: 36px;
   }
-
   .button {
     display: inline-flex;
     align-items: center;
-    height: 46px;
-    padding: 0 22px;
+    gap: 8px;
+    height: 50px;
+    padding: 0 24px;
     border-radius: 999px;
-    border: 1px solid var(--border);
-    background: rgb(255 255 255 / 0.05);
+    background: var(--card);
+    border: 1px solid var(--line);
     font-weight: 500;
     text-decoration: none;
     transition:
@@ -164,108 +190,94 @@ const features = [
   }
   .button:hover {
     transform: translateY(-1px);
-    background: rgb(255 255 255 / 0.1);
+    background: #fff;
   }
   .button.primary {
-    background: var(--accent);
-    color: #000;
+    background: var(--ink);
+    color: var(--paper);
     border-color: transparent;
+    box-shadow: 0 8px 24px -8px rgb(18 18 17 / 0.5);
   }
   .button.primary:hover {
-    background: #e4e4e7;
+    background: #2b2a28;
   }
-
   .fine {
-    color: var(--muted);
+    color: var(--ink-3);
     font-size: 14px;
-    margin-top: 16px;
+    margin: 18px 0 0;
   }
 
-  .shot {
-    display: flex;
-    justify-content: center;
-    padding: 24px 0 96px;
-  }
-  .shot img {
-    width: min(560px, 100%);
-    border-radius: 22px;
-    box-shadow:
-      0 0 0 1px var(--border),
-      0 40px 120px rgb(0 0 0 / 0.7);
+  /* Demo */
+  .stage-wrap {
+    padding-bottom: 96px;
   }
 
-  .features {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 16px;
-  }
-
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 20px;
-    padding: 28px;
-  }
-  .card h2 {
-    font-size: 1.15rem;
-    margin: 18px 0 8px;
-    letter-spacing: -0.01em;
-  }
-  .card p {
-    margin: 0;
-    color: var(--muted);
-    font-size: 15px;
-  }
-
-  .keys {
-    display: inline-block;
-    font-size: 14px;
-    padding: 4px 10px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: rgb(255 255 255 / 0.06);
-  }
-
-  .ai {
-    max-width: 680px;
-    margin: 0 auto;
-    padding: 120px 0;
+  /* Bring your own AI */
+  .byo {
+    padding-bottom: 120px;
     text-align: center;
   }
-  .ai h2 {
-    font-size: clamp(1.6rem, 4vw, 2.3rem);
-    letter-spacing: -0.03em;
-    line-height: 1.15;
-    margin: 0 0 20px;
-  }
-  .ai p {
-    color: var(--muted);
+  .byo-lead {
     margin: 0;
+    font-size: 13px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-3);
   }
-  .ai code {
-    color: var(--text);
-    font-size: 0.9em;
+  .byo-logos {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 14px 28px;
+    margin-top: 18px;
+  }
+  .logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    font-size: clamp(1.6rem, 3.2vw, 2.2rem);
+    font-weight: 600;
+    letter-spacing: -0.03em;
+  }
+  .or {
+    font-family: var(--serif);
+    font-style: italic;
+    font-size: clamp(1.5rem, 3vw, 2rem);
+    color: var(--ink-3);
+  }
+  .byo-sub {
+    margin: 14px 0 0;
+    color: var(--ink-2);
+    font-size: 1.05rem;
   }
 
   .footer {
     display: flex;
     justify-content: space-between;
-    border-top: 1px solid var(--border);
     padding-top: 24px;
-    padding-bottom: 48px;
-    color: var(--muted);
+    padding-bottom: 40px;
+    background: linear-gradient(var(--line), var(--line)) top / calc(100% - 56px) 1px no-repeat;
+    color: var(--ink-3);
     font-size: 14px;
   }
   .footer a {
     text-decoration: none;
   }
+  .footer a:hover {
+    color: var(--ink);
+  }
 
-  @media (max-width: 600px) {
-    .hero {
-      padding-top: 40px;
+  @media (max-width: 760px) {
+    .wrap {
+      padding: 0 16px;
     }
-    h1 br {
-      display: none;
+    .hero {
+      padding-top: 48px;
+    }
+    .footer {
+      background-size: calc(100% - 32px) 1px;
     }
   }
 </style>

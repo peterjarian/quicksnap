@@ -225,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: screen.width * 0.75, height: screen.height * 0.8),
                          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         w.title = "Crop"
-        w.contentView = NSHostingView(rootView: view)
+        w.contentView = NSHostingView(rootView: view.glassButtons())
         w.isReleasedWhenClosed = false
         w.level = .floating
         w.sharingType = .none
@@ -275,7 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             bringToFront(w)
             return w
         }
-        let host = NSHostingController(rootView: view)
+        let host = NSHostingController(rootView: view.glassButtons())
         host.sizingOptions = [.preferredContentSize]
         let w = NSWindow(contentViewController: host)
         w.title = title

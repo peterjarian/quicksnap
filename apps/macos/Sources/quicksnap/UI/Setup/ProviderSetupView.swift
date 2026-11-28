@@ -380,6 +380,7 @@ private struct ProviderChooser: View {
                 Link(destination: URL(string: "https://agentclientprotocol.com/get-started/registry")!) {
                     Text("About the ACP Registry").font(.callout)
                 }
+                .buttonStyle(.link)
                 .padding(.trailing, 8)
                 Button("Continue") { model.connect() }
                     .keyboardShortcut(.defaultAction)
@@ -549,7 +550,7 @@ private struct ProviderConnect: View {
             Text("v\(a.version)")
             if let by = a.authors?.first { Text("·"); Text(by).lineLimit(1) }
             if let lic = a.license { Text("·"); Text(lic) }
-            if let url = a.homepage { Text("·"); Link("Website", destination: url) }
+            if let url = a.homepage { Text("·"); Link("Website", destination: url).buttonStyle(.link) }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -609,7 +610,7 @@ private struct ProviderConnect: View {
                           detail: "Paste this in Terminal, then run `\(p.binaryName)` once to sign in.")
                 command(p.installCommand)
                 HStack {
-                    Link("Install guide", destination: p.installURL).font(.callout)
+                    Link("Install guide", destination: p.installURL).font(.callout).buttonStyle(.link)
                     Spacer()
                     Button("Check Again") { model.retry() }
                 }
@@ -620,7 +621,7 @@ private struct ProviderConnect: View {
                 command(node ? "brew install node" : "curl -LsSf https://astral.sh/uv/install.sh | sh")
                 HStack {
                     Link(node ? "nodejs.org" : "uv docs",
-                         destination: URL(string: node ? "https://nodejs.org" : "https://docs.astral.sh/uv/")!).font(.callout)
+                         destination: URL(string: node ? "https://nodejs.org" : "https://docs.astral.sh/uv/")!).font(.callout).buttonStyle(.link)
                     Spacer()
                     Button("Check Again") { model.retry() }
                 }

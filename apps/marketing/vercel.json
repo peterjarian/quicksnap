@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "astro",
+  "git": { "deploymentEnabled": false },
+  "installCommand": "pnpm install --frozen-lockfile --filter marketing...",
+  "buildCommand": "pnpm build",
+  "outputDirectory": "dist",
+  "trailingSlash": false
+}

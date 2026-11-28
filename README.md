@@ -31,6 +31,19 @@ quicksnap --edit in.png "blur the emails" out.png [claude|codex] [model]
 quicksnap --mcp <session-dir>   # the MCP server the CLIs start for an edit
 ```
 
+## Project layout
+
+```
+Sources/quicksnap/
+  App/        entry point, app delegate, settings model, permissions, UI demo mode
+  Capture/    hotkey monitor, ScreenCaptureKit capture, capture session state
+  Editing/    image and video edit operations
+  AI/         claude/codex CLI integration and the MCP server it talks to
+  UI/         popup, crop editor, settings window, shared components
+Resources/    Info.plist and app icon
+scripts/      build script
+```
+
 ## License
 
 [MIT](LICENSE)

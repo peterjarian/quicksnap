@@ -13,11 +13,18 @@ const { title, description } = Astro.props;
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
+    <meta name="theme-color" content="#f4f2ee" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:image" content="/popup.png" />
     <link rel="icon" type="image/png" href="/icon.png" />
     <link rel="apple-touch-icon" href="/icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap"
+    />
   </head>
   <body>
     <slot />
@@ -26,13 +33,17 @@ const { title, description } = Astro.props;
 
 <style is:global>
   :root {
-    --bg: #0b0b0d;
-    --surface: #141417;
-    --border: rgb(255 255 255 / 0.08);
-    --text: #f4f4f5;
-    --muted: #a1a1aa;
-    --accent: #ffffff;
-    color-scheme: dark;
+    --paper: #f4f2ee;
+    --paper-2: #ebe8e2;
+    --card: #fbfaf8;
+    --ink: #121211;
+    --ink-2: #57544e;
+    --ink-3: #8b877f;
+    --line: rgb(18 18 17 / 0.1);
+    --iris: linear-gradient(120deg, #f6a5d0 0%, #b79cff 45%, #84d4ff 100%);
+    --sans: "Inter Tight", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    --serif: "Instrument Serif", Georgia, serif;
+    color-scheme: light;
   }
 
   *,
@@ -43,14 +54,14 @@ const { title, description } = Astro.props;
 
   html {
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
 
   body {
     margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family:
-      -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
     font-size: 17px;
     line-height: 1.55;
   }
@@ -65,12 +76,7 @@ const { title, description } = Astro.props;
     display: block;
   }
 
-  kbd {
-    font-family: inherit;
-    font-size: 0.85em;
-    padding: 0.1em 0.45em;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: rgb(255 255 255 / 0.06);
+  ::selection {
+    background: #d9ccff;
   }
 </style>

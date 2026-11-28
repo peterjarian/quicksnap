@@ -1,0 +1,954 @@
+---
+import Screen from "./Screen.astro";
+---
+
+<div class="demo" id="demo" data-scene="shot" data-step="desk" data-hl="0">
+  <div class="scenes" role="tablist" aria-label="Demo">
+    <button class="scene-tab" role="tab" data-scene="shot" aria-selected="true">
+      <span class="scene-name">Screenshot</span>
+      <span class="scene-keys">tap ⌘⌘</span>
+    </button>
+    <button class="scene-tab" role="tab" data-scene="rec" aria-selected="false">
+      <span class="rec-dot" aria-hidden="true"></span>
+      <span class="scene-name">Screen recording</span>
+      <span class="scene-keys">hold ⌘⌘</span>
+    </button>
+  </div>
+
+  <div class="viewport" aria-hidden="true">
+    <div class="canvas">
+      <Screen />
+      <div class="flash"></div>
+      <div class="keyhud"><span>⌘</span><span>⌘</span><em class="hud-hold">hold</em></div>
+
+      <!-- Pill: holding / recording / saving -->
+      <div class="pill-pop">
+        <span class="p-hold">
+          <svg class="ring" viewBox="0 0 20 20" width="16" height="16">
+            <circle cx="10" cy="10" r="8" fill="none" stroke="rgb(255 255 255 / 0.18)" stroke-width="3"></circle>
+            <circle class="ring-fill" cx="10" cy="10" r="8" fill="none" stroke="#ff453a" stroke-width="3" stroke-linecap="round"></circle>
+          </svg>
+          Keep holding to record
+        </span>
+        <span class="p-rec">
+          <span class="dot"></span>
+          <span class="timer">0:00</span>
+          <span class="muted">Tap ⌘⌘ to stop</span>
+          <span class="stop"><i></i>Stop</span>
+        </span>
+        <span class="p-save"><span class="spinner"></span>Saving recording…</span>
+      </div>
+
+      <!-- Card: preview + AI field -->
+      <div class="card">
+        <div class="preview">
+          <div class="preview-screen"><Screen /></div>
+          <div class="video-bar">
+            <svg viewBox="0 0 10 12" width="9" height="11"><path d="M0 0l10 6-10 6z" fill="#fff"></path></svg>
+            <span class="track"><span class="trim"></span></span>
+            <span class="dur">0:04</span>
+          </div>
+          <div class="glow"></div>
+          <span class="close">
+            <svg viewBox="0 0 12 12" width="10" height="10"
+              ><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg
+            >
+          </span>
+          <span class="toast">
+            <svg viewBox="0 0 16 16" width="13" height="13"
+              ><circle cx="8" cy="8" r="8" fill="#32d74b"></circle><path
+                d="M4.6 8.2l2.2 2.1 4.6-4.6"
+                fill="none"
+                stroke="#fff"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"></path></svg
+            >
+            Copied to clipboard
+          </span>
+        </div>
+
+        <div class="field">
+          <span class="orb"></span>
+          <span class="input">
+            <span class="typed"></span><span class="caret"></span>
+            <span class="placeholder"></span>
+            <span class="shimmer"></span>
+          </span>
+          <span class="undo">
+            <svg viewBox="0 0 16 16" width="13" height="13"
+              ><path
+                d="M6 3L2.5 6.5 6 10M3 6.5h6.5a4 4 0 010 8H7"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"></path></svg
+            >
+          </span>
+          <span class="send">
+            <svg viewBox="0 0 16 16" width="12" height="12"
+              ><path
+                d="M8 13V3M3.5 7.5L8 3l4.5 4.5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"></path></svg
+            >
+          </span>
+        </div>
+
+        <div class="status">
+          <svg viewBox="0 0 16 16" width="14" height="14"
+            ><circle cx="8" cy="8" r="8" fill="#32d74b"></circle><path
+              d="M4.6 8.2l2.2 2.1 4.6-4.6"
+              fill="none"
+              stroke="#fff"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"></path></svg
+          >
+          <span class="status-text"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  const demo = document.getElementById("demo")!;
+  const viewport = demo.querySelector<HTMLElement>(".viewport")!;
+  const q = <T extends HTMLElement = HTMLElement>(s: string) => demo.querySelector<T>(s)!;
+  const typed = q(".typed");
+  const placeholder = q(".placeholder");
+  const shimmer = q(".shimmer");
+  const statusText = q(".status-text");
+  const timer = q(".timer");
+  const dur = q(".dur");
+  const tabs = demo.querySelectorAll<HTMLButtonElement>(".scene-tab");
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // Scale the fixed-size canvas to the available width.
+  const W = 1064;
+  new ResizeObserver(() => {
+    demo.style.setProperty("--s", String(viewport.clientWidth / W));
+  }).observe(viewport);
+
+  let run = 0;
+  class Cancelled extends Error {}
+  // A clock that only runs while the demo is on screen and the tab is visible, so the
+  // animation pauses instead of racing ahead (or catching up in a burst) when unseen.
+  let visible = false;
+  let clock = 0;
+  let last = performance.now();
+  let waiters: { at: number; id: number; res: () => void; rej: (e: Error) => void }[] = [];
+  const tick = (now: number) => {
+    if (visible && !document.hidden) clock += Math.min(now - last, 100);
+    last = now;
+    const due = waiters.filter((w) => w.at <= clock);
+    waiters = waiters.filter((w) => w.at > clock);
+    due.forEach((w) => (w.id === run ? w.res() : w.rej(new Cancelled())));
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  const sleep = (ms: number, id: number) =>
+    new Promise<void>((res, rej) => waiters.push({ at: clock + ms, id, res, rej }));
+
+  const set = (attrs: Record<string, string>) => Object.assign(demo.dataset, attrs);
+  const flag = (name: string, on: boolean) => demo.classList.toggle(name, on);
+
+  function reset(scene: "shot" | "rec") {
+    set({ scene, step: "desk", hl: "0", effect: "" });
+    ["is-keydown", "is-toast", "is-busy", "is-done", "is-has-text", "is-flashing"].forEach((f) => flag(f, false));
+    typed.textContent = "";
+    placeholder.textContent = scene === "shot" ? "Blur the email addresses…" : "Trim the first 2 seconds…";
+    timer.textContent = "0:00";
+    dur.textContent = "0:04";
+    tabs.forEach((t) => t.setAttribute("aria-selected", String(t.dataset.scene === scene)));
+  }
+
+  async function type(text: string, id: number) {
+    for (const ch of text) {
+      typed.textContent += ch;
+      flag("is-has-text", true);
+      await sleep(40 + Math.random() * 50, id);
+    }
+  }
+
+  async function edit(prompt: string, message: string, id: number, apply: () => void) {
+    set({ step: "card" });
+    await sleep(900, id);
+    flag("is-toast", false);
+    await type(prompt, id);
+    await sleep(450, id);
+    shimmer.textContent = prompt;
+    typed.textContent = "";
+    flag("is-has-text", false);
+    flag("is-busy", true);
+    await sleep(1800, id);
+    flag("is-busy", false);
+    apply();
+    statusText.textContent = message;
+    flag("is-done", true);
+    await sleep(2800, id);
+    set({ step: "gone" });
+    await sleep(600, id);
+  }
+
+  async function screenshot(id: number) {
+    reset("shot");
+    await sleep(1300, id);
+    flag("is-keydown", true);
+    await sleep(180, id);
+    flag("is-keydown", false);
+    flag("is-flashing", true);
+    flag("is-toast", true);
+    await edit("blur the email addresses", "Blurred 5 email addresses.", id, () => set({ effect: "blur" }));
+  }
+
+  async function recording(id: number) {
+    reset("rec");
+    await sleep(1200, id);
+    flag("is-keydown", true);
+    set({ step: "hold" });
+    await sleep(1300, id);
+    set({ step: "rec" });
+    flag("is-keydown", false);
+    for (let i = 1; i <= 4; i++) {
+      set({ hl: String(i) });
+      await sleep(700, id);
+      timer.textContent = `0:0${i}`;
+    }
+    flag("is-keydown", true);
+    await sleep(180, id);
+    flag("is-keydown", false);
+    set({ step: "save", hl: "0" });
+    await sleep(900, id);
+    flag("is-toast", true);
+    await edit("trim the first 2 seconds", "Trimmed the first 2 seconds.", id, () => {
+      set({ effect: "trim" });
+      dur.textContent = "0:02";
+    });
+  }
+
+  async function play(start: "shot" | "rec") {
+    const id = ++run;
+    let scene = start;
+    try {
+      while (true) {
+        if (scene === "shot") await screenshot(id);
+        else await recording(id);
+        scene = scene === "shot" ? "rec" : "shot";
+      }
+    } catch (e) {
+      if (!(e instanceof Cancelled)) throw e;
+    }
+  }
+
+  function still(scene: "shot" | "rec") {
+    run++;
+    reset(scene);
+    set({ step: "card", effect: scene === "shot" ? "blur" : "trim" });
+    if (scene === "rec") dur.textContent = "0:02";
+    statusText.textContent = scene === "shot" ? "Blurred 5 email addresses." : "Trimmed the first 2 seconds.";
+    flag("is-done", true);
+  }
+
+  tabs.forEach((t) =>
+    t.addEventListener("click", () => {
+      const scene = t.dataset.scene as "shot" | "rec";
+      started = true;
+      reduce ? still(scene) : play(scene);
+    }),
+  );
+
+  // Start (and keep running) only while at least half the demo is in view.
+  let started = false;
+  new IntersectionObserver(
+    ([e]) => {
+      visible = e.isIntersecting;
+      if (visible && !started) {
+        started = true;
+        reduce ? still("shot") : play("shot");
+      }
+    },
+    { threshold: 0.5 },
+  ).observe(viewport);
+</script>
+
+<style is:global>
+  .demo {
+    --s: 1;
+  }
+
+  /* Scene switch */
+  .scenes {
+    display: flex;
+    justify-content: center;
+    gap: 6px;
+    width: fit-content;
+    margin: 0 auto 18px;
+    padding: 5px;
+    border-radius: 999px;
+    background: var(--paper-2);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .scene-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--ink-2);
+    cursor: pointer;
+    transition:
+      background 0.2s,
+      color 0.2s,
+      box-shadow 0.2s;
+  }
+  .scene-tab[aria-selected="true"] {
+    background: var(--card);
+    color: var(--ink);
+    box-shadow:
+      0 1px 2px rgb(0 0 0 / 0.08),
+      0 0 0 1px var(--line);
+  }
+  .scene-keys {
+    font-size: 13px;
+    color: var(--ink-3);
+  }
+  .rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ff453a;
+  }
+
+  /* Screen */
+  .viewport {
+    position: relative;
+    aspect-ratio: 1064 / 600;
+    overflow: hidden;
+    border-radius: 18px;
+    box-shadow:
+      0 0 0 1px rgb(0 0 0 / 0.08),
+      0 40px 80px -40px rgb(40 20 60 / 0.4);
+  }
+  .canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1064px;
+    height: 600px;
+    transform: scale(var(--s));
+    transform-origin: 0 0;
+  }
+  .scr {
+    position: absolute;
+    inset: 0;
+    width: 1064px;
+    height: 600px;
+    overflow: hidden;
+    background:
+      radial-gradient(60% 80% at 12% 10%, #ffc9a8 0%, transparent 60%),
+      radial-gradient(55% 75% at 92% 18%, #c9b6ff 0%, transparent 60%),
+      radial-gradient(70% 70% at 60% 115%, #9fd8ff 0%, transparent 60%),
+      #e9dcd2;
+    font-family: var(--sans);
+  }
+  .scr-menubar {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    height: 26px;
+    padding: 0 16px;
+    background: rgb(255 255 255 / 0.4);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    font-size: 13px;
+    color: #1d1d1f;
+  }
+  .mb-app {
+    font-weight: 700;
+  }
+  .mb-right {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-left: auto;
+  }
+  .mb-right img {
+    border-radius: 4px;
+  }
+  .scr-win {
+    position: absolute;
+    left: 232px;
+    top: 170px;
+    width: 600px;
+  }
+
+  .app {
+    border-radius: 10px;
+    overflow: hidden;
+    background: #fff;
+    color: #1d1d1f;
+    font-size: 14px;
+    box-shadow:
+      0 0 0 0.5px rgb(0 0 0 / 0.2),
+      0 24px 50px -16px rgb(60 30 40 / 0.4);
+  }
+  .app-bar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 12px;
+    background: #f3f3f3;
+    border-bottom: 1px solid #e5e5e5;
+  }
+  .tl {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+  }
+  .tl.r {
+    background: #ff5f57;
+  }
+  .tl.y {
+    background: #febc2e;
+  }
+  .tl.g {
+    background: #28c840;
+  }
+  .app-title {
+    margin-left: 8px;
+    font-weight: 600;
+    font-size: 13px;
+    color: #555;
+  }
+  .app table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .app th {
+    text-align: left;
+    font-weight: 500;
+    color: #8a8a8e;
+    font-size: 12px;
+    padding: 10px 14px 8px;
+    border-bottom: 1px solid #eee;
+  }
+  .app td {
+    padding: 9px 14px;
+    border-bottom: 1px solid #f3f3f3;
+    white-space: nowrap;
+    transition: background 0.25s;
+  }
+  .app tr:last-child td {
+    border-bottom: 0;
+  }
+  .app .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .email {
+    display: inline-block;
+    color: #2563eb;
+    transition: filter 0.6s ease;
+  }
+  .demo[data-hl="1"] tbody tr:nth-child(1) td,
+  .demo[data-hl="2"] tbody tr:nth-child(2) td,
+  .demo[data-hl="3"] tbody tr:nth-child(3) td,
+  .demo[data-hl="4"] tbody tr:nth-child(4) td {
+    background: #e6efff;
+  }
+
+  .flash {
+    position: absolute;
+    inset: 0;
+    background: #fff;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 5;
+  }
+  .demo.is-flashing .flash {
+    animation: demo-flash 0.5s ease-out;
+  }
+  @keyframes demo-flash {
+    from {
+      opacity: 0.9;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+
+  /* Shared popup material (no Liquid Glass, just dark frosted) */
+  .card,
+  .pill-pop {
+    position: absolute;
+    left: 50%;
+    top: 36px;
+    z-index: 4;
+    background: rgb(36 36 40 / 0.82);
+    backdrop-filter: blur(24px) saturate(1.5);
+    -webkit-backdrop-filter: blur(24px) saturate(1.5);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.14),
+      0 24px 60px -12px rgb(0 0 0 / 0.45);
+    color: #f5f5f7;
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.97);
+    transform-origin: top center;
+    transition:
+      opacity 0.3s ease,
+      transform 0.4s cubic-bezier(0.2, 0.9, 0.25, 1.1);
+    pointer-events: none;
+  }
+
+  /* Pill */
+  .pill-pop {
+    display: flex;
+    align-items: center;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .demo:is([data-step="hold"], [data-step="rec"], [data-step="save"]) .pill-pop {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  .pill-pop > span {
+    display: none;
+    align-items: center;
+    gap: 8px;
+  }
+  .demo[data-step="hold"] .p-hold,
+  .demo[data-step="rec"] .p-rec,
+  .demo[data-step="save"] .p-save {
+    display: inline-flex;
+  }
+  .ring {
+    transform: rotate(-90deg);
+  }
+  .ring-fill {
+    stroke-dasharray: 50.3;
+    stroke-dashoffset: 50.3;
+  }
+  .demo[data-step="hold"] .ring-fill {
+    animation: demo-ring 1s 0.3s linear forwards;
+  }
+  @keyframes demo-ring {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  .p-rec .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #ff453a;
+    animation: demo-blink 1s steps(1) infinite;
+  }
+  @keyframes demo-blink {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  .timer {
+    font-variant-numeric: tabular-nums;
+  }
+  .p-rec .muted {
+    margin-left: 2px;
+    color: rgb(245 245 247 / 0.55);
+  }
+  .stop {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    margin: 0 -6px 0 2px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: #ff3b30;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .stop i {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    background: #fff;
+  }
+  .spinner {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    border: 2px solid rgb(255 255 255 / 0.2);
+    border-top-color: #fff;
+    animation: demo-spin 0.8s linear infinite;
+  }
+  @keyframes demo-spin {
+    to {
+      transform: rotate(1turn);
+    }
+  }
+
+  /* Card */
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 560px;
+    padding: 10px;
+    border-radius: 20px;
+  }
+  .demo[data-step="card"] .card {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  .preview {
+    position: relative;
+    height: 305px;
+    overflow: hidden;
+    border-radius: 12px;
+    box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.25);
+  }
+  .preview-screen {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1064px;
+    height: 600px;
+    transform: scale(calc(540 / 1064));
+    transform-origin: 0 0;
+  }
+  .demo[data-effect="blur"] .preview .email {
+    filter: blur(7px);
+  }
+  .close {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: rgb(50 50 54 / 0.7);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.25);
+    color: #fff;
+  }
+  .toast {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 999px;
+    background: rgb(50 50 54 / 0.75);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.25);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    opacity: 0;
+    transform: translate(-50%, 6px);
+    transition:
+      opacity 0.3s,
+      transform 0.3s;
+  }
+  .demo.is-toast .toast {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+
+  .video-bar {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    display: none;
+    align-items: center;
+    gap: 10px;
+    width: 300px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 10px;
+    background: rgb(40 40 44 / 0.75);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    transform: translateX(-50%);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .demo[data-scene="rec"] .video-bar {
+    display: flex;
+  }
+  .demo[data-scene="rec"].is-toast .video-bar {
+    opacity: 0;
+  }
+  .track {
+    position: relative;
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    background: rgb(255 255 255 / 0.85);
+    overflow: hidden;
+  }
+  .trim {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 0;
+    background: rgb(255 255 255 / 0.2);
+    transition: width 0.6s ease;
+  }
+  .demo[data-effect="trim"] .trim {
+    width: 50%;
+  }
+  .demo[data-effect="trim"] .track {
+    background: linear-gradient(90deg, rgb(255 255 255 / 0.2) 50%, #fff 50%);
+  }
+
+  .glow {
+    position: absolute;
+    inset: 0;
+    border-radius: 12px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.45s;
+    box-shadow:
+      inset 0 0 0 1.5px #c9a8ff,
+      inset 0 0 18px 4px rgb(189 130 242 / 0.85),
+      inset 0 0 46px 10px rgb(245 186 235 / 0.6),
+      inset 0 0 80px 10px rgb(140 158 255 / 0.4);
+  }
+  .demo.is-busy .glow {
+    opacity: 1;
+    animation: demo-glow 2.4s ease-in-out infinite alternate;
+  }
+  @keyframes demo-glow {
+    to {
+      box-shadow:
+        inset 0 0 0 1.5px #ffba70,
+        inset 0 0 18px 4px rgb(255 102 120 / 0.75),
+        inset 0 0 46px 10px rgb(199 135 255 / 0.6),
+        inset 0 0 80px 10px rgb(245 187 235 / 0.4);
+    }
+  }
+
+  .field {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 38px;
+    padding: 0 6px 0 12px;
+    border-radius: 11px;
+    background: rgb(0 0 0 / 0.28);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+    font-size: 14px;
+  }
+  .demo.is-busy .field {
+    box-shadow:
+      inset 0 0 0 1.5px #b98cf5,
+      0 0 12px -2px rgb(189 130 242 / 0.6);
+    animation: demo-field 1.2s ease-in-out infinite alternate;
+  }
+  @keyframes demo-field {
+    to {
+      box-shadow:
+        inset 0 0 0 1.5px #8c9eff,
+        0 0 14px -2px rgb(245 187 235 / 0.7);
+    }
+  }
+  .orb {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background:
+      radial-gradient(circle at 35% 30%, rgb(255 255 255 / 0.75), transparent 60%),
+      conic-gradient(#bd82f2, #f5bbeb, #8c9eff, #ff6678, #ffba70, #c787ff, #bd82f2);
+    box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.35);
+  }
+  .demo.is-busy .orb {
+    animation: demo-spin 0.9s linear infinite;
+    box-shadow: 0 0 10px 2px rgb(189 130 242 / 0.7);
+  }
+  .input {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    height: 20px;
+    line-height: 20px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .placeholder,
+  .shimmer {
+    position: absolute;
+    left: 0;
+    top: 0;
+  }
+  .placeholder {
+    color: rgb(245 245 247 / 0.38);
+  }
+  .demo.is-has-text .placeholder,
+  .demo.is-busy .placeholder {
+    display: none;
+  }
+  .caret {
+    display: none;
+    width: 1.5px;
+    height: 1.1em;
+    margin-left: 1px;
+    vertical-align: -0.2em;
+    background: #fff;
+  }
+  .demo.is-has-text .caret {
+    display: inline-block;
+  }
+  .shimmer {
+    display: none;
+    background: linear-gradient(
+      90deg,
+      rgb(245 245 247 / 0.5) 30%,
+      #bd82f2 42%,
+      #8c9eff 50%,
+      #f5bbeb 58%,
+      rgb(245 245 247 / 0.5) 70%
+    );
+    background-size: 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: demo-shimmer 1.6s linear infinite;
+  }
+  .demo.is-busy .shimmer {
+    display: block;
+  }
+  @keyframes demo-shimmer {
+    from {
+      background-position: 100% 0;
+    }
+    to {
+      background-position: 0 0;
+    }
+  }
+  .send,
+  .undo {
+    display: none;
+    place-items: center;
+    flex: none;
+  }
+  .send {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: rgb(255 255 255 / 0.16);
+    box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.3);
+  }
+  .demo.is-has-text .send {
+    display: grid;
+  }
+  .undo {
+    width: 26px;
+    height: 26px;
+    margin-right: 2px;
+    color: rgb(245 245 247 / 0.7);
+  }
+  .demo.is-done .undo {
+    display: grid;
+  }
+  .status {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 0 4px 2px;
+    font-size: 13px;
+    color: rgb(245 245 247 / 0.6);
+  }
+  .demo.is-done .status {
+    display: flex;
+  }
+
+  /* Keystroke overlay */
+  .keyhud {
+    position: absolute;
+    left: 50%;
+    bottom: 36px;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border-radius: 16px;
+    background: rgb(20 20 22 / 0.72);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: #fff;
+    font-size: 30px;
+    line-height: 1;
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.96);
+    transition:
+      opacity 0.2s 0.6s,
+      transform 0.2s 0.6s;
+  }
+  .keyhud span {
+    display: grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border-radius: 10px;
+    background: rgb(255 255 255 / 0.12);
+  }
+  .hud-hold {
+    display: none;
+    margin-left: 6px;
+    font-family: var(--sans);
+    font-style: normal;
+    font-size: 20px;
+    font-weight: 500;
+    color: rgb(255 255 255 / 0.75);
+  }
+  .demo.is-keydown .keyhud {
+    opacity: 1;
+    transform: translate(-50%, 0);
+    transition-delay: 0s;
+  }
+  .demo[data-step="hold"] .hud-hold {
+    display: inline;
+  }
+
+  @media (max-width: 760px) {
+    .scene-tab {
+      height: 36px;
+      padding: 0 12px;
+      font-size: 14px;
+    }
+    .scene-keys {
+      display: none;
+    }
+    .viewport {
+      border-radius: 10px;
+    }
+  }
+</style>

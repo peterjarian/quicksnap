@@ -17,12 +17,11 @@ final class AIStatus: ObservableObject {
         /// The binary exists but `--version` failed.
         case broken(String)
 
+        var isBadPath: Bool { if case .badPath = self { return true } else { return false } }
         var isUsable: Bool { if case .ready = self { return true } else { return false } }
     }
 
     @Published private(set) var state: State = .checking
-    /// For screenshots of specific states (`--demo`): pins `state`.
-    var pinned: State? { didSet { if let pinned { state = pinned } } }
     private let settings = Settings.shared
     private var generation = 0
     private var bag = Set<AnyCancellable>()
@@ -35,7 +34,6 @@ final class AIStatus: ObservableObject {
 
     /// `full` also runs `--version` (Settings); otherwise only checks the binary exists (popup).
     func refresh(full: Bool) {
-        guard pinned == nil else { return }
         generation += 1
         let gen = generation
         let provider = settings.provider
@@ -44,6 +42,18 @@ final class AIStatus: ObservableObject {
         Task {
             try? await Task.sleep(for: .milliseconds(400))
             if gen == generation { state = .checking }
+        }
+        if case .acp(let id) = provider {
+            Task {
+                let next: State = await Task.detached {
+                    guard let agent = ACPRegistry.lookup(id), let launch = try? ACPInstaller.launch(for: agent) else { return .missing }
+                    return .ready(path: launch.executable, version: "v\(launch.version ?? agent.version)")
+                }.value
+                guard gen == generation else { return }
+                generation += 1
+                state = next
+            }
+            return
         }
         Task {
             let resolved: Result<String, Error> = await Task.detached {
@@ -62,7 +72,7 @@ final class AIStatus: ObservableObject {
                     }
                 }
             }
-            guard gen == generation, pinned == nil else { return }
+            guard gen == generation else { return }
             generation += 1 // cancels the pending "checking"
             state = next
         }

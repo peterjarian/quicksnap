@@ -271,7 +271,8 @@ final class MCPServer {
     }
 
     private func finish(_ a: [String: Any]) throws -> String {
-        let message = (a["message"] as? String) ?? "Done."
+        // Small models sometimes name the argument differently ("summary"…); take any text given.
+        let message = (a["message"] as? String) ?? a.values.compactMap { $0 as? String }.first ?? "Done."
         let data = try JSONSerialization.data(withJSONObject: ["message": message])
         try data.write(to: dir.appendingPathComponent("result.json"))
         return "Saved. You're finished; reply with nothing else."

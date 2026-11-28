@@ -1,0 +1,39 @@
+---
+interface Props { class?: string }
+const { class: cls = "" } = Astro.props;
+const rows = [
+  { name: "Ada Lindqvist", email: "ada@northwind.io", mrr: "$1,240" },
+  { name: "Marcus Chen", email: "m.chen@fernhill.co", mrr: "$860" },
+  { name: "Priya Raman", email: "priya@oakline.dev", mrr: "$2,115" },
+  { name: "Tomás Ortega", email: "tomas@harbor.studio", mrr: "$430" },
+  { name: "June Okafor", email: "june@saltmarsh.app", mrr: "$1,780" },
+];
+---
+
+<div class={`app ${cls}`}>
+  <div class="app-bar">
+    <span class="tl r"></span><span class="tl y"></span><span class="tl g"></span>
+    <span class="app-title">Customers</span>
+  </div>
+  <table>
+    <thead>
+      <tr><th>Name</th><th>Email</th><th class="num">MRR</th></tr>
+    </thead>
+    <tbody>
+      {
+        rows.map((r) => (
+          <tr>
+            <td>{r.name}</td>
+            <td>
+              <span class="email">{r.email}</span>
+            </td>
+            <td class="num">
+              <span class="mrr">{r.mrr}</span>
+            </td>
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+</div>
+

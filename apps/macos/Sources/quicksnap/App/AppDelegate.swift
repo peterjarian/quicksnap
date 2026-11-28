@@ -28,7 +28,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         setUpStatusItem()
         setUpMainMenu()
-        if let demo = Demo.request { Demo.run(self, out: demo.out, image: demo.image); return }
         hotkey.trigger = settings.trigger
         hotkey.onPress = { [weak self] in self?.handlePress() }
         hotkey.onRelease = { [weak self] in self?.handleRelease() }
@@ -36,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startHotkey()
         AIEditor.prepare()
         AIStatus.shared.refresh(full: false)
-        if !Permissions.allGranted { showPermissions() }
+        if !settings.providerSetupDone { showOnboarding() } else if !Permissions.allGranted { showPermissions() }
     }
 
     private func startHotkey() {
@@ -207,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.showCropEditor(for: session)
         }
         controller.onOpenSettings = { [weak self] in self?.showSettings() }
+        controller.onOpenSetup = { [weak self] in self?.showProviderSetup(connecting: Settings.shared.provider) }
         controller.onStopRecording = { [weak self] in self?.requestStop() }
         popup = controller
         controller.show()
@@ -244,6 +244,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func showPermissions() {
         showWindow("permissions", title: "QuickSnap Permissions", view: PermissionsView(onDone: { [weak self] in
             self?.windows["permissions"]?.close()
+        }))
+    }
+
+    @objc func showProviderSetupFromMenu() { showProviderSetup() }
+
+    /// First run: Welcome → Permissions → AI setup, in one window.
+    @discardableResult
+    func showOnboarding(_ model: OnboardingModel? = nil) -> NSWindow {
+        let model = model ?? OnboardingModel()
+        return showWindow("onboarding", title: "Welcome to QuickSnap", view: OnboardingView(model: model, onFinish: { [weak self] in
+            self?.windows["onboarding"]?.close()
+        }))
+    }
+
+    /// The AI provider setup. `connecting` jumps straight to installing / signing in to that provider.
+    @discardableResult
+    func showProviderSetup(connecting provider: AIProvider? = nil) -> NSWindow {
+        windows["setup"]?.close()
+        let model = ProviderSetupModel(selection: (provider ?? settings.provider).listed)
+        if provider != nil { model.connect() }
+        return showWindow("setup", title: "Set Up AI Edits", view: ProviderSetupView(model: model, onDone: { [weak self] in
+            self?.windows["setup"]?.close()
         }))
     }
 
@@ -360,6 +382,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let p = item("Grant Permissions…", #selector(showPermissions))
             p.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
             menu.addItem(p)
+        }
+        if !AIStatus.shared.state.isUsable {
+            let ai = item("Set Up AI Edits…", #selector(showProviderSetupFromMenu))
+            ai.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+            menu.addItem(ai)
         }
         let s = item("Settings…", #selector(showSettings), key: ",")
         s.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)

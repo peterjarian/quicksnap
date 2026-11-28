@@ -21,6 +21,13 @@ ln -sfn build.noindex build  # old path still works
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/quicksnap"
+# SwiftPM's Swift Build backend links with the SDK version set to the deployment target (sdk 15.0),
+# so macOS runs QuickSnap in macOS 15 compatibility mode: no Liquid Glass, and .glass buttons and
+# Form menus draw blank. Stamp the SDK it was really built with.
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+MIN_VERSION="$(otool -l "$APP/Contents/MacOS/quicksnap" | awk '/LC_BUILD_VERSION/ { f = 1 } f && $1 == "minos" { print $2; exit }')"
+vtool -set-build-version macos "$MIN_VERSION" "$SDK_VERSION" -replace \
+  -output "$APP/Contents/MacOS/quicksnap" "$APP/Contents/MacOS/quicksnap"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 # ACP registry snapshot + provider icons (refresh with scripts/update-acp-registry.sh).
 cp Resources/acp-registry.json "$APP/Contents/Resources/"

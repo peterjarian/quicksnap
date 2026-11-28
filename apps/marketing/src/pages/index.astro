@@ -4,6 +4,17 @@ import Demo from "../components/Demo.astro";
 
 const repo = "https://github.com/peterjarian/quicksnap";
 const download = `${repo}/releases/latest`;
+
+// Most popular first, same order as the app's provider setup. Brand colors only where the
+// brand has a clear one; the rest use the ink color.
+const agents = [
+  { id: "claude-acp", name: "Claude Code", paint: "#D97757" },
+  { id: "codex-acp", name: "Codex" },
+  { id: "gemini", name: "Gemini CLI", paint: "linear-gradient(135deg, #4796E3, #9177C7, #CA6673)" },
+  { id: "github-copilot-cli", name: "GitHub Copilot" },
+  { id: "cursor", name: "Cursor" },
+  { id: "opencode", name: "OpenCode" },
+];
 ---
 
 <Base
@@ -48,13 +59,24 @@ const download = `${repo}/releases/latest`;
     </section>
 
     <section class="byo wrap" aria-labelledby="byo-title">
-      <p class="byo-lead" id="byo-title">Edits run on the AI you’re already signed into</p>
-      <div class="byo-logos">
-        <span class="logo"><img src="/logos/claude.svg" alt="" width="34" height="34" />Claude Code</span>
-        <span class="or">or</span>
-        <span class="logo"><img src="/logos/openai.svg" alt="" width="34" height="34" />Codex</span>
+      <div class="byo-line">
+        <span class="stack" aria-hidden="true">
+          {
+            agents.slice(0, 6).map((a) => (
+              <span class="chip">
+                <span
+                  class="agent-icon"
+                  style={`--icon: url(/logos/agents/${a.id}.svg)${a.paint ? `; --paint: ${a.paint}` : ""}`}
+                />
+              </span>
+            ))
+          }
+        </span>
+        <p id="byo-title">
+          Works with <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Gemini CLI</strong> and
+          40+ other coding agents you’re already signed into. No API key.
+        </p>
       </div>
-      <p class="byo-sub">No API key, no extra subscription.</p>
     </section>
 
   </main>
@@ -215,42 +237,51 @@ const download = `${repo}/releases/latest`;
   /* Bring your own AI */
   .byo {
     padding-bottom: 120px;
-    text-align: center;
   }
-  .byo-lead {
-    margin: 0;
-    font-size: 13px;
-    font-weight: 500;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--ink-3);
-  }
-  .byo-logos {
+  .byo-line {
     display: flex;
     align-items: center;
     justify-content: center;
-    flex-wrap: wrap;
-    gap: 14px 28px;
-    margin-top: 18px;
+    gap: 18px;
+    max-width: 760px;
+    margin: 0 auto;
   }
-  .logo {
-    display: inline-flex;
-    align-items: center;
-    gap: 12px;
-    font-size: clamp(1.6rem, 3.2vw, 2.2rem);
-    font-weight: 600;
-    letter-spacing: -0.03em;
-  }
-  .or {
-    font-family: var(--serif);
-    font-style: italic;
-    font-size: clamp(1.5rem, 3vw, 2rem);
-    color: var(--ink-3);
-  }
-  .byo-sub {
-    margin: 14px 0 0;
+  .byo-line p {
+    margin: 0;
     color: var(--ink-2);
-    font-size: 1.05rem;
+    font-size: 1.1rem;
+    line-height: 1.45;
+    text-wrap: balance;
+  }
+  .byo-line strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .stack {
+    display: flex;
+    flex: none;
+  }
+  .chip {
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    margin-left: -9px;
+    border-radius: 50%;
+    background: var(--card);
+    box-shadow:
+      0 0 0 2px var(--paper),
+      0 0 0 3px var(--line);
+  }
+  .chip:first-child {
+    margin-left: 0;
+  }
+  .agent-icon {
+    width: 20px;
+    height: 20px;
+    background: var(--paint, var(--ink));
+    -webkit-mask: var(--icon) center / contain no-repeat;
+    mask: var(--icon) center / contain no-repeat;
   }
 
   .footer {
@@ -275,6 +306,10 @@ const download = `${repo}/releases/latest`;
     }
     .hero {
       padding-top: 48px;
+    }
+    .byo-line {
+      flex-direction: column;
+      text-align: center;
     }
     .footer {
       background-size: calc(100% - 32px) 1px;

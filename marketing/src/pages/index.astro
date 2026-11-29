@@ -1,9 +1,11 @@
 ---
 import Base from "../layouts/Base.astro";
 import Demo from "../components/Demo.astro";
+import { downloads, repo } from "../lib/downloads";
 
-const repo = "https://github.com/peterjarian/quicksnap";
-const download = `${repo}/releases/latest`;
+// Direct links to the newest Mac and Windows downloads. The page links the Mac one; the script
+// after the download button switches to Windows for visitors on Windows.
+const dl = await downloads();
 
 // Most popular first, same order as the app's provider setup. Brand colors only where the
 // brand has a clear one; the rest use the ink color.
@@ -23,11 +25,11 @@ const jsonLd = {
       "@type": "SoftwareApplication",
       name: "QuickSnap",
       description:
-        "A macOS menu-bar app for screenshots and screen recordings that you edit by describing the change.",
+        "A menu-bar and system-tray app for macOS and Windows for screenshots and screen recordings that you edit by describing the change.",
       applicationCategory: "UtilitiesApplication",
-      operatingSystem: "macOS 15 or later",
+      operatingSystem: "macOS 15 or later, Windows 10 or later",
       url: Astro.site?.href,
-      downloadUrl: download,
+      downloadUrl: [dl.mac.url, dl.windows.x64],
       image: new URL("/icon.png", Astro.site).href,
       screenshot: new URL("/og.jpg", Astro.site).href,
       license: "https://opensource.org/licenses/MIT",
@@ -46,7 +48,7 @@ const jsonLd = {
 
 <Base
   title="QuickSnap"
-  description="A free, open-source macOS menu-bar app for screenshots and screen recordings. Tap both ⌘ keys to capture, then blur, crop or trim by just describing it."
+  description="A free, open-source app for screenshots and screen recordings on macOS and Windows. Tap both ⌘ keys (Ctrl on Windows) to capture, then blur, crop or trim by just describing it."
 >
   <script slot="head" type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
   <header class="nav wrap">
@@ -56,7 +58,7 @@ const jsonLd = {
     </a>
     <nav>
       <a href={repo}>GitHub</a>
-      <a class="pill" href={download}>Download</a>
+      <a class="pill" href={dl.mac.url} data-download>Download</a>
     </nav>
   </header>
 
@@ -64,22 +66,50 @@ const jsonLd = {
     <section class="hero wrap">
       <h1>Screenshots and recordings <em>in an instant.</em></h1>
       <p class="lede">
-        Tap both <span class="k">⌘</span> keys to capture, hold them to record, and just
+        Tap both <span class="k" data-key>⌘</span> keys to capture, hold them to record, and just
         type whatever you want changed.
       </p>
       <div class="cta">
-        <a class="button primary" href={download}>
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"
+        <a class="button primary" href={dl.mac.url} data-download>
+          <svg data-os="mac" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"
             ><path
               fill="currentColor"
               d="M16.4 12.6c0-2.4 2-3.6 2.1-3.7-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 3-.4 7.4 1.2 9.8.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8 1.5 0 1.9.8 3.2.8 1.3 0 2.2-1.2 3-2.4.9-1.4 1.3-2.7 1.3-2.8 0 0-2.5-1-2.5-3.9zM14 5.5c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1 .1 2.1-.6 2.8-1.4z"
             ></path></svg
           >
-          Download for Mac
+          <svg data-os="windows" hidden viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"
+            ><path fill="currentColor" d="M2 4.3 10 3.2v7.6H2zm9-1.2L22 1.5v9.3H11zM2 12.2h8v7.6l-8-1.1zm9 0h11v9.3l-11-1.6z"
+            ></path></svg
+          >
+          <span data-label>Download for Mac</span>
         </a>
         <a class="button" href={repo}>View source</a>
       </div>
-      <p class="fine">Free &amp; open source · macOS 15 or later</p>
+      <p class="fine">
+        Free &amp; open source · <span data-requirement>macOS 15 or later</span> ·
+        <a data-other href={dl.windows.x64}>Also for Windows</a>
+      </p>
+      <!-- Inline, right after the button, so Windows visitors never see the Mac button first. -->
+      <script is:inline define:vars={{ mac: dl.mac.url, x64: dl.windows.x64, arm64: dl.windows.arm64 }}>
+        const hints = navigator.userAgentData;
+        const windows = hints?.platform ? hints.platform === "Windows" : /Windows/.test(navigator.userAgent);
+        if (windows) {
+          const link = (url) => document.querySelectorAll("[data-download]").forEach((a) => (a.href = url));
+          link(x64);
+          document.querySelector("[data-label]").textContent = "Download for Windows";
+          // SVG elements have no .hidden property; the attribute is what counts.
+          document.querySelector('[data-os="mac"]').toggleAttribute("hidden", true);
+          document.querySelector('[data-os="windows"]').toggleAttribute("hidden", false);
+          document.querySelector("[data-requirement]").textContent = "Windows 10 or later";
+          document.querySelector("[data-key]").textContent = "Ctrl";
+          const other = document.querySelector("[data-other]");
+          other.textContent = "Also for Mac";
+          other.href = mac;
+          // Windows on Arm gets the Arm installer. Only Chromium browsers say; the x64 one runs
+          // there too, just emulated.
+          hints?.getHighEntropyValues?.(["architecture"]).then((v) => v.architecture === "arm" && link(arm64), () => {});
+        }
+      </script>
     </section>
 
     <section class="stage-wrap wrap" aria-label="Demo: a screenshot and a screen recording, each edited with a sentence">
@@ -244,6 +274,9 @@ const jsonLd = {
     transform: translateY(-1px);
     background: #fff;
   }
+  .button svg[hidden] {
+    display: none;
+  }
   .button.primary {
     background: var(--ink);
     color: var(--paper);
@@ -257,6 +290,13 @@ const jsonLd = {
     color: var(--ink-3);
     font-size: 14px;
     margin: 18px 0 0;
+  }
+  .fine a {
+    color: inherit;
+    text-underline-offset: 2px;
+  }
+  .fine a:hover {
+    color: var(--ink);
   }
 
   /* Demo */

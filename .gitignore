@@ -21,5 +21,5 @@ dist/
 
 # ffmpeg built by apps/macos/scripts/build-ffmpeg.sh for the app build to bundle; never committed
 apps/macos/vendor/
-# ffmpeg downloaded by apps/windows/scripts/get-ffmpeg.ps1 for build.ps1 to bundle; never committed
+# ffmpeg built by apps/windows/scripts/build-ffmpeg.sh for build.ps1 to bundle; never committed
 apps/windows/vendor/

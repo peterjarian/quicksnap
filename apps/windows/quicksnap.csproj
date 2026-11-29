@@ -23,6 +23,8 @@
     <!-- WPF0001: the Fluent theme (ThemeMode) is still marked experimental.
          WFO0003: Windows Forms wants DPI awareness set its own way, but this is a WPF app and the manifest is how WPF gets it. -->
     <NoWarn>$(NoWarn);WPF0001;WFO0003</NoWarn>
+    <!-- Build output and ffmpeg's sources (zlib ships C# samples) aren't part of the app. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);build/**;vendor/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -41,7 +43,7 @@
     <Content Include="..\macos\Resources\ProviderIcons\*.svg" Link="ProviderIcons\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- ffmpeg from scripts/get-ffmpeg.ps1 for the architecture being built, bundled when it's there. -->
+  <!-- ffmpeg from scripts/build-ffmpeg.sh for the architecture being built, and its license, bundled when it's there. -->
   <PropertyGroup>
     <FFmpegDir Condition="'$(RuntimeIdentifier)' == 'win-x64'">vendor\ffmpeg\x64</FFmpegDir>
     <FFmpegDir Condition="'$(RuntimeIdentifier)' == 'win-arm64'">vendor\ffmpeg\arm64</FFmpegDir>

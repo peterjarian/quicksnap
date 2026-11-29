@@ -59,7 +59,7 @@ jobs:
 
       # shellcheck comes with the Ubuntu runner image.
       - name: ShellCheck
-        run: shellcheck --severity=warning apps/macos/scripts/*.sh
+        run: shellcheck --severity=warning apps/macos/scripts/*.sh apps/windows/scripts/*.sh
 
   macos:
     name: Build macOS app

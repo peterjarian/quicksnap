@@ -42,7 +42,7 @@ cd quicksnap
 apps\windows\scripts\build.ps1 -Run
 ```
 
-It lives in the notification area, and the shortcut is both Ctrl keys (or both Shift keys). For AI edits, run `apps\windows\scripts\get-ffmpeg.ps1` before building to bundle ffmpeg, or install it yourself (`winget install ffmpeg`).
+It lives in the notification area, and the shortcut is both Ctrl keys (or both Shift keys). For AI edits, run `apps/windows/scripts/build-ffmpeg.sh` (on macOS, Linux or in WSL) before building to bundle ffmpeg, or install it yourself (`winget install ffmpeg`).
 
 ## License
 

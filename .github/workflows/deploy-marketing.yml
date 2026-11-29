@@ -4,9 +4,10 @@ name: Deploy marketing site
 # thing that ships the site. The Vercel project's Root Directory is marketing; the CLI uploads
 # the repo root so the pnpm workspace and lockfile come along, and Vercel builds there.
 #
-# Once there is a release workflow, switch to t3code's split so the site never links to a release
-# that doesn't exist yet: build with `vercel deploy --prod --skip-domain` while the release builds,
-# then `vercel promote <deployment-url>` after the GitHub Release is published.
+# The download buttons link straight to the newest macOS and Windows installers, which the build
+# looks up on GitHub (marketing/src/lib/downloads.ts). The release workflows start this one after
+# each stable release, so the links follow. The build gets this job's GitHub token, which expires
+# when the job ends, so the lookup isn't rate limited on Vercel's shared build machines.
 
 on:
   push:
@@ -43,6 +44,7 @@ jobs:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -60,6 +62,7 @@ jobs:
               --archive=tgz \
               --yes \
               --format json \
+              --build-env GITHUB_TOKEN="$GITHUB_TOKEN" \
               --token "$VERCEL_TOKEN"
           )"
           printf '%s\n' "$deployment_output"

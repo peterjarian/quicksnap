@@ -8,7 +8,9 @@ name: Release Windows
 #
 # - Stable: `pnpm release:win 0.2.0` (dispatches this workflow on main with channel=stable, which
 #   tags the commit), or push a `windows-v0.2.0` tag yourself. Windows releases are never marked as
-#   GitHub's latest release: that one is macOS, which the marketing site's Download button links to.
+#   GitHub's latest release: that one is macOS, which the Mac app's updates rely on. Installed
+#   Windows apps find new versions by their windows-v tags (windows/App/Updater.cs). Publishing then
+#   redeploys the marketing site, whose Download button links Windows visitors to the newest installer.
 # - Preview (the default when dispatched by hand, any branch): the same build into a *draft*
 #   release, to try the pipeline or a branch without shipping it. A draft has no tag until it's
 #   published, so delete previews instead of publishing them.
@@ -221,6 +223,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: write # to start deploy-marketing.yml
     steps:
       - name: Download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -257,3 +260,12 @@ jobs:
           fi
           url="$(gh release create "$TAG" release/* "${args[@]}")"
           echo "Released [$TAG]($url)." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The site's download buttons link straight to the newest installers, which it looks up when
+      # it's built, so a stable release rebuilds it.
+      - name: Update the website's downloads
+        if: needs.preflight.outputs.channel == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run deploy-marketing.yml --ref main

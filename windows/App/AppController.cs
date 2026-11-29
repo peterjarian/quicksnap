@@ -13,6 +13,7 @@ sealed class AppController : IDisposable
     private readonly Settings settings = Settings.Shared;
     private readonly HotkeyMonitor hotkey = new();
     private readonly CaptureService capture = new();
+    private readonly Updater updater = new();
     private readonly Dictionary<string, Window> windows = [];
     private TrayIcon? tray;
     private PopupWindow? popup;
@@ -44,6 +45,15 @@ sealed class AppController : IDisposable
         SystemEvents.SessionSwitch += SessionSwitched;
         SystemEvents.PowerModeChanged += PowerModeChanged;
         AIStatus.Shared.Refresh(full: false);
+        updater.Found = release =>
+        {
+            if (tray is not { } icon) return;
+            icon.NotificationClicked = () => InstallUpdate(release);
+            icon.ShowNotification($"QuickSnap {release.Version} is available", Updater.IsInstalled
+                ? "Click to update now, or later from QuickSnap's menu."
+                : "Click to download it, or later from QuickSnap's menu.");
+        };
+        updater.Start();
         if (!settings.ProviderSetupDone) ShowOnboarding();
     }
 
@@ -224,8 +234,8 @@ sealed class AppController : IDisposable
         }
     }
 
-    /// Quits once a recording in progress has been saved.
-    public async void Quit()
+    /// Quits once a recording in progress has been saved. `beforeExit` runs once a recording in progress has been saved, just before the app exits.
+    public async void Quit(Action? beforeExit = null)
     {
         if (quitting) return;
         quitting = true;
@@ -237,6 +247,14 @@ sealed class AppController : IDisposable
         }
         if (recording) stopping = StopRecording();
         if (stopping is { } saving) try { await saving; } catch { }
+        try { beforeExit?.Invoke(); }
+        catch (Exception e)
+        {
+            Log.Write($"Before quitting: {e}");
+            quitting = false;
+            MessageBox.Show(e.Message, "QuickSnap", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         Application.Current.Shutdown();
     }
 
@@ -324,10 +342,59 @@ sealed class AppController : IDisposable
         if (windows.Remove(key, out var window)) window.Close();
     }
 
+    // MARK: Updates
+
+    public async void CheckForUpdates()
+    {
+        try
+        {
+            if (await updater.CheckNow() is not { } release)
+            {
+                MessageBox.Show($"QuickSnap {Updater.Current} is the newest version.", "You're up to date",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            // A copy that wasn't installed can't update itself: Install opens the release page instead.
+            var question = Updater.IsInstalled
+                ? "Install it now?\n\nQuickSnap closes while it updates and opens again when it's done."
+                : "Open its download page?\n\nThis copy of QuickSnap wasn't installed with its installer, so it can't update itself.";
+            var install = MessageBox.Show($"QuickSnap {release.Version} is available; you have {Updater.Current}. {question}",
+                "A new version of QuickSnap is available", MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (install == MessageBoxResult.Yes) InstallUpdate(release);
+        }
+        catch (Exception e)
+        {
+            Log.Write($"Update check failed: {e}");
+            MessageBox.Show($"QuickSnap couldn't check for updates: {e.Message}", "Couldn't check for updates",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void InstallUpdate(Updater.Release release)
+    {
+        try { await updater.Install(release); }
+        catch (Exception e)
+        {
+            Log.Write($"Update failed: {e}");
+            MessageBox.Show($"QuickSnap couldn't install version {release.Version}: {e.Message}", "Couldn't update QuickSnap",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     // MARK: Tray menu
 
     private IEnumerable<Control> MenuItems()
     {
+        if (updater.Installing)
+        {
+            yield return TrayIcon.Item("Downloading the update…", () => { }, Glyphs.Download, enabled: false);
+            yield return new Separator();
+        }
+        else if (updater.Available is { } release)
+        {
+            yield return TrayIcon.Item($"Update to QuickSnap {release.Version}", () => InstallUpdate(release), Glyphs.Download);
+            yield return new Separator();
+        }
         if (recording)
         {
             yield return TrayIcon.Item("Stop Recording", RequestStop, Glyphs.Stop);
@@ -345,8 +412,9 @@ sealed class AppController : IDisposable
         if (!AIStatus.Shared.Current.IsUsable && AIStatus.Shared.Current is not AIStatus.State.Checking)
             yield return TrayIcon.Item("Set Up AI Edits…", () => ShowProviderSetup(null), Glyphs.Sparkle);
         yield return TrayIcon.Item("Settings…", ShowSettings, Glyphs.Settings);
+        if (updater.Available == null && !updater.Installing) yield return TrayIcon.Item("Check for Updates…", CheckForUpdates);
         yield return new Separator();
-        yield return TrayIcon.Item("Quit QuickSnap", Quit);
+        yield return TrayIcon.Item("Quit QuickSnap", () => Quit());
     }
 
     private async void MenuScreenshot()

@@ -33,6 +33,13 @@ It statically links [zlib](https://zlib.net) 1.4 (zlib License), from
 libraries of the [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) toolchain it's compiled with
 (LLVM's compiler-rt and the mingw-w64 runtime, under permissive licenses).
 
+## Sparkle
+
+The macOS app updates itself with [Sparkle](https://sparkle-project.org) 2.10.1, which ships inside
+it as `Contents/Frameworks/Sparkle.framework`. Sparkle is licensed under the MIT License, copyright
+(c) 2006-2013 Andy Matuschak and the other Sparkle authors; its full license, including the licenses
+of the code it builds on, is at <https://github.com/sparkle-project/Sparkle/blob/2.10.1/LICENSE>.
+
 ## SharpVectors
 
 The Windows app uses [SharpVectors](https://github.com/ElinamLLC/SharpVectors) to draw the agents'

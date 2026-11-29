@@ -10,6 +10,7 @@
 		A10000000000000000000011 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* AppIcon.icon */; };
 		A10000000000000000000012 /* acp-registry.json in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* acp-registry.json */; };
 		A10000000000000000000013 /* ProviderIcons in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000003 /* ProviderIcons */; };
+		A10000000000000000000014 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000091 /* Sparkle */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -34,6 +35,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000014 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -88,6 +90,7 @@
 				A10000000000000000000031 /* Frameworks */,
 				A10000000000000000000032 /* Resources */,
 				A10000000000000000000033 /* Bundle ffmpeg */,
+				A10000000000000000000034 /* Sign Sparkle */,
 			);
 			buildRules = (
 			);
@@ -97,6 +100,9 @@
 				A10000000000000000000020 /* quicksnap */,
 			);
 			name = quicksnap;
+			packageProductDependencies = (
+				A10000000000000000000091 /* Sparkle */,
+			);
 			productName = quicksnap;
 			productReference = A10000000000000000000005 /* QuickSnap.app */;
 			productType = "com.apple.product-type.application";
@@ -125,6 +131,9 @@
 			);
 			mainGroup = A10000000000000000000040;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A10000000000000000000090 /* XCRemoteSwiftPackageReference "Sparkle" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A10000000000000000000043 /* Products */;
 			projectDirPath = "";
@@ -169,6 +178,25 @@
 			shellPath = /bin/sh;
 			shellScript = "exec \"$PROJECT_DIR/scripts/bundle-ffmpeg.sh\"\n";
 		};
+		A10000000000000000000034 /* Sign Sparkle */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Sign Sparkle";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "exec \"$PROJECT_DIR/scripts/sign-sparkle.sh\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -197,6 +225,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
+				SPARKLE_PUBLIC_KEY = "P1eMZ1z6FO/QNB7hxjvWqseuj4F0ZmsHbC0YB+q2LMw=";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
@@ -216,6 +245,7 @@
 				GCC_NO_COMMON_BLOCKS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				SDKROOT = macosx;
+				SPARKLE_PUBLIC_KEY = "P1eMZ1z6FO/QNB7hxjvWqseuj4F0ZmsHbC0YB+q2LMw=";
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_VERSION = 5.0;
 			};
@@ -233,11 +263,16 @@
 				EXECUTABLE_NAME = quicksnap;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.quicksnap.app.dev;
 				PRODUCT_MODULE_NAME = quicksnap;
 				PRODUCT_NAME = "QuickSnap Dev";
 				PROVISIONING_PROFILE_SPECIFIER = "";
+				SPARKLE_FEED_URL = "";
 			};
 			name = Debug;
 		};
@@ -255,11 +290,16 @@
 				EXECUTABLE_NAME = quicksnap;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.quicksnap.app;
 				PRODUCT_MODULE_NAME = quicksnap;
 				PRODUCT_NAME = QuickSnap;
 				PROVISIONING_PROFILE_SPECIFIER = "";
+				SPARKLE_FEED_URL = "https://github.com/peterjarian/quicksnap/releases/latest/download/appcast.xml";
 			};
 			name = Release;
 		};
@@ -285,6 +325,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A10000000000000000000090 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.10.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A10000000000000000000091 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000000000000000000090 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A10000000000000000000060 /* Project object */;
 }

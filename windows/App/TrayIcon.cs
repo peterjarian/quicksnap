@@ -36,6 +36,15 @@ sealed class TrayIcon : IDisposable
         Notify(Native.NIM_ADD);
     }
 
+    /// Called when the notification from ShowNotification is clicked.
+    public Action? NotificationClicked;
+
+    /// A notification from the icon (a toast on Windows 10 and 11).
+    public void ShowNotification(string title, string text)
+    {
+        if (!disposed) Notify(Native.NIM_MODIFY, title, text);
+    }
+
     public bool Recording
     {
         set { if (recording != value) { recording = value; Redraw(); } }
@@ -61,7 +70,7 @@ sealed class TrayIcon : IDisposable
         Native.DestroyIcon(old);
     }
 
-    private bool Notify(uint message)
+    private bool Notify(uint message, string? title = null, string? text = null)
     {
         var data = new Native.NOTIFYICONDATAW
         {
@@ -72,9 +81,15 @@ sealed class TrayIcon : IDisposable
             CallbackMessage = CallbackMessage,
             Icon = icon,
             Tip = "QuickSnap",
-            Info = "",
-            InfoTitle = "",
+            Info = text ?? "",
+            InfoTitle = title ?? "",
         };
+        if (text != null)
+        {
+            data.Flags |= Native.NIF_INFO;
+            // NIIF_USER without a balloon icon shows the tray icon itself.
+            data.InfoFlags = Native.NIIF_USER | Native.NIIF_LARGE_ICON;
+        }
         return Native.Shell_NotifyIcon(message, ref data);
     }
 
@@ -85,6 +100,7 @@ sealed class TrayIcon : IDisposable
             // Without NIM_SETVERSION, lParam is the mouse message itself.
             var mouse = (int)(lParam & 0xFFFF);
             if (mouse is Native.WM_LBUTTONUP or Native.WM_RBUTTONUP) ShowMenu();
+            else if (mouse == Native.NIN_BALLOONUSERCLICK) NotificationClicked?.Invoke();
             handled = true;
         }
         else if (msg == TaskbarCreated && TaskbarCreated != 0 && !disposed)

@@ -2,7 +2,10 @@ name: Release macOS
 
 # Ships QuickSnap for macOS as its own GitHub Release, tagged macos-vX.Y.Z:
 #   QuickSnap.dmg       universal, Developer ID signed and notarized
-#   SHA256SUMS          its checksum
+#   appcast.xml         the Sparkle feed installed apps check for updates (App/Updater.swift); they
+#                       read it at releases/latest/download/appcast.xml, so it must stay on the
+#                       release GitHub marks as latest
+#   SHA256SUMS          checksums of both
 # Windows is released separately by release-windows.yml, with its own tags and versions.
 #
 # - Stable: `pnpm release:mac 0.2.0` (dispatches this workflow on main with channel=stable, which
@@ -25,7 +28,13 @@ name: Release macOS
 #                       Users and Access > Integrations > Team Keys, "Developer" role
 #   APPLE_API_KEY_ID    that key's ID
 #   APPLE_API_ISSUER    the issuer ID shown above the keys list
-# Stable releases fail without them; previews fall back to an ad hoc signed, unnotarized build.
+#   SPARKLE_ED_PRIVATE_KEY  Sparkle's EdDSA private key, which signs updates. It's in the keychain of
+#                       the Mac that made it: Sparkle's `generate_keys --account quicksnap -x key.txt`
+#                       exports it (the tool is in macos/build.noindex/SourcePackages/artifacts/
+#                       sparkle/Sparkle/bin after a build). Its public half is SPARKLE_PUBLIC_KEY in
+#                       the Xcode project; installed apps refuse updates signed with any other key.
+# Stable releases fail without them; previews fall back to an ad hoc signed, unnotarized build
+# without an appcast.
 
 on:
   push:
@@ -192,7 +201,11 @@ jobs:
           APP=build.noindex/Build/Products/Release/QuickSnap.app
           codesign --verify --strict --verbose=2 "$APP"
           codesign --verify --strict --verbose=2 "$APP/Contents/Resources/ffmpeg"
-          for bin in "$APP/Contents/MacOS/quicksnap" "$APP/Contents/Resources/ffmpeg"; do
+          SPARKLE="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+          for bin in "$APP/Contents/MacOS/quicksnap" "$APP/Contents/Resources/ffmpeg" \
+            "$SPARKLE/Sparkle" "$SPARKLE/Autoupdate" "$SPARKLE/Updater.app/Contents/MacOS/Updater" \
+            "$SPARKLE/XPCServices/Installer.xpc/Contents/MacOS/Installer" \
+            "$SPARKLE/XPCServices/Downloader.xpc/Contents/MacOS/Downloader"; do
             test "$(lipo -archs "$bin" | xargs -n1 | sort | xargs)" = "arm64 x86_64"
             if [[ -n "$SIGN_IDENTITY" ]]; then
               info="$(codesign -dvv "$bin" 2>&1)"
@@ -223,11 +236,33 @@ jobs:
           trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
           macos/scripts/notarize.sh macos/build.noindex/QuickSnap.dmg
 
+      # After notarizing: stapling changes the DMG, and the appcast signs its exact bytes.
+      - name: Appcast
+        shell: bash
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SPARKLE_ED_PRIVATE_KEY:-}" ]]; then
+            if [[ "$CHANNEL" == stable ]]; then
+              echo "Stable releases need an appcast: set the SPARKLE_ED_PRIVATE_KEY secret." >&2; exit 1
+            fi
+            echo "::warning::No SPARKLE_ED_PRIVATE_KEY; this preview has no appcast."
+            exit 0
+          fi
+          macos/scripts/make-appcast.sh \
+            --notes "https://github.com/$REPO/releases/tag/$TAG" \
+            "https://github.com/$REPO/releases/download/$TAG/QuickSnap.dmg"
+
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-macos
-          path: macos/build.noindex/QuickSnap.dmg
+          path: |
+            macos/build.noindex/QuickSnap.dmg
+            macos/build.noindex/appcast.xml
           if-no-files-found: error
           retention-days: 14
 

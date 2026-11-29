@@ -66,5 +66,5 @@ static class Glyphs
     public const string Close = "", Check = "", CheckCircle = "", Warning = "", Error = "",
         Up = "", Undo = "", Back = "", Search = "", Clear = "", Folder = "",
         Settings = "", Camera = "", Record = "", Stop = "", Terminal = "", Person = "",
-        OpenExternal = "", Chip = "", Power = "", Keyboard = "", Sparkle = "";
+        OpenExternal = "", Chip = "", Power = "", Keyboard = "", Download = "", Sparkle = "";
 }

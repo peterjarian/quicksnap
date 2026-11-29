@@ -73,15 +73,9 @@ jobs:
       - name: Toolchain
         run: xcodebuild -version && swift --version
 
-      - name: Cache SwiftPM build
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/macos/.build
-          key: swiftpm-${{ runner.os }}-${{ hashFiles('apps/macos/Package.swift', 'apps/macos/Package.resolved') }}-${{ github.sha }}
-          restore-keys: swiftpm-${{ runner.os }}-${{ hashFiles('apps/macos/Package.swift', 'apps/macos/Package.resolved') }}-
-
-      # The same script developers and releases use. Ad hoc signed, no ffmpeg: this checks that the
-      # app compiles and bundles, and release.yml builds the shipping configuration.
+      # The same script developers and releases use: the Release configuration, universal. Ad hoc
+      # signed, no ffmpeg: this checks that the app compiles for both architectures and bundles,
+      # and release.yml builds the shipping configuration.
       - name: Build app
         run: apps/macos/scripts/build.sh
 
@@ -89,11 +83,15 @@ jobs:
         working-directory: apps/macos
         run: |
           set -euo pipefail
-          APP=build.noindex/QuickSnap.app
+          APP=build.noindex/Build/Products/Release/QuickSnap.app
           plutil -lint "$APP/Contents/Info.plist"
           codesign --verify --strict --verbose=2 "$APP"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")" = dev.quicksnap.app
+          test "$(lipo -archs "$APP/Contents/MacOS/quicksnap" | xargs -n1 | sort | xargs)" = "arm64 x86_64"
           test -f "$APP/Contents/Resources/AppIcon.icns"
+          test -f "$APP/Contents/Resources/Assets.car"
           test -f "$APP/Contents/Resources/acp-registry.json"
+          test -f "$APP/Contents/Resources/ProviderIcons/claude-acp.svg"
 
   marketing:
     name: Build marketing site

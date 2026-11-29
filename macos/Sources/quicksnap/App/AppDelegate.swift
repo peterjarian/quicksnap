@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var bag = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Updater.shared.start()
         setUpStatusItem()
         setUpMainMenu()
         hotkey.trigger = settings.trigger
@@ -316,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let appItem = NSMenuItem()
         let app = NSMenu()
         app.addItem(item("Settings…", #selector(showSettings), key: ","))
+        if Updater.shared.isEnabled { app.addItem(item("Check for Updates…", #selector(checkForUpdates))) }
         app.addItem(.separator())
         app.addItem(NSMenuItem(title: "Hide QuickSnap", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
         app.addItem(NSMenuItem(title: "Quit QuickSnap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -364,6 +366,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if let version = Updater.shared.pendingVersion {
+            let u = item("Update to QuickSnap \(version)…", #selector(checkForUpdates))
+            u.image = NSImage(systemSymbolName: "arrow.down.circle", accessibilityDescription: nil)
+            menu.addItem(u)
+            menu.addItem(.separator())
+        }
         if recording {
             menu.addItem(item("Stop Recording", #selector(menuStopRecording)))
         } else {
@@ -391,6 +399,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let s = item("Settings…", #selector(showSettings), key: ",")
         s.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         menu.addItem(s)
+        if Updater.shared.isEnabled, Updater.shared.pendingVersion == nil {
+            menu.addItem(item("Check for Updates…", #selector(checkForUpdates)))
+        }
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit QuickSnap", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
@@ -414,6 +425,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func menuStopRecording() { Task { await stopRecording() } }
+
+    @objc private func checkForUpdates() { Updater.shared.checkForUpdates() }
 
     @objc private func openFolder() { NSWorkspace.shared.open(settings.capturesFolder) }
 }

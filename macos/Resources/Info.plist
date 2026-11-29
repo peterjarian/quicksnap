@@ -22,6 +22,15 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <!-- Sparkle (App/Updater.swift). The feed is empty in Debug builds, which turns updates off. -->
+    <key>SUFeedURL</key>
+    <string>$(SPARKLE_FEED_URL)</string>
+    <key>SUPublicEDKey</key>
+    <string>$(SPARKLE_PUBLIC_KEY)</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
     <key>NSScreenCaptureUsageDescription</key>
     <string>QuickSnap captures your screen when you press the shortcut.</string>
 </dict>

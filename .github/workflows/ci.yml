@@ -59,7 +59,7 @@ jobs:
 
       # shellcheck comes with the Ubuntu runner image.
       - name: ShellCheck
-        run: shellcheck --severity=warning macos/scripts/*.sh windows/scripts/*.sh
+        run: shellcheck --severity=warning .github/scripts/*.sh macos/scripts/*.sh windows/scripts/*.sh
 
   macos:
     name: Build macOS app
@@ -78,7 +78,7 @@ jobs:
 
       # The same script developers and releases use: the Release configuration, universal. Ad hoc
       # signed, no ffmpeg: this checks that the app compiles for both architectures and bundles,
-      # and release.yml builds the shipping configuration.
+      # and release-macos.yml builds the shipping configuration.
       - name: Build app
         run: macos/scripts/build.sh
 

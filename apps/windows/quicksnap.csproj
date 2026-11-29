@@ -23,6 +23,8 @@
     <!-- WPF0001: the Fluent theme (ThemeMode) is still marked experimental.
          WFO0003: Windows Forms wants DPI awareness set its own way, but this is a WPF app and the manifest is how WPF gets it. -->
     <NoWarn>$(NoWarn);WPF0001;WFO0003</NoWarn>
+    <!-- Build output and ffmpeg's sources (zlib ships C# samples) aren't part of the app. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);build/**;vendor/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

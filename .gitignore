@@ -7,6 +7,7 @@ apps/macos/Local.xcconfig
 # Windows app
 apps/windows/bin/
 apps/windows/obj/
+apps/windows/build/
 
 # JS
 node_modules/

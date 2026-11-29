@@ -13,7 +13,7 @@
     "mac:ffmpeg": "apps/macos/scripts/build-ffmpeg.sh",
     "win:dev": "powershell -ExecutionPolicy Bypass -File apps/windows/scripts/build.ps1 -Run",
     "win:build": "powershell -ExecutionPolicy Bypass -File apps/windows/scripts/build.ps1",
-    "win:ffmpeg": "powershell -ExecutionPolicy Bypass -File apps/windows/scripts/get-ffmpeg.ps1",
+    "win:ffmpeg": "apps/windows/scripts/build-ffmpeg.sh",
     "release": "apps/macos/scripts/release.sh",
     "release:preview": "apps/macos/scripts/release.sh --preview"
   }

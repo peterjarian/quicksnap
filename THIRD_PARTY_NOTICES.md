@@ -23,13 +23,15 @@ which carries its own license.
 
 ### On Windows
 
-Windows builds bundle `ffmpeg.exe` (next to `quicksnap.exe`) when `apps/windows/scripts/get-ffmpeg.ps1`
-was run before building. It's an unmodified LGPL build of **FFmpeg 8.1** from the
-[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) project (release
-`autobuild-2026-10-31-12-59`, the `lgpl` variant, checked against its SHA-256), licensed under the
-LGPL version 2.1 or later. Its license ships next to it (`ffmpeg-LICENSE.txt`), `ffmpeg -buildconf`
-prints its build configuration, and that project's repository has the build scripts and the sources
-of everything linked into it.
+Windows release builds include `ffmpeg.exe` (next to `quicksnap.exe`), built by
+`apps/windows/scripts/build-ffmpeg.sh` from the same unmodified FFmpeg 9.1 tarball, with the same
+LGPL-only configuration plus Windows' Media Foundation encoders. Its license ships next to it
+(`ffmpeg-LICENSE.md`, `ffmpeg-COPYING.LGPLv2.1`), and `ffmpeg -buildconf` prints its configuration.
+It statically links [zlib](https://zlib.net) 1.4 (zlib License), from
+<https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.xz> (SHA-256
+`4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c`), and the runtime support
+libraries of the [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) toolchain it's compiled with
+(LLVM's compiler-rt and the mingw-w64 runtime, under permissive licenses).
 
 ## SharpVectors
 

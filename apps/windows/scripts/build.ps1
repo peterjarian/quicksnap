@@ -6,7 +6,7 @@
 #   -RequireFFmpeg       fail instead of building without a bundled ffmpeg (releases)
 #
 # Needs the .NET 10 SDK (winget install Microsoft.DotNet.SDK.10). The result is self-contained:
-# it runs on a PC without .NET installed. ffmpeg from scripts\get-ffmpeg.ps1 is bundled when present.
+# it runs on a PC without .NET installed. ffmpeg from scripts/build-ffmpeg.sh is bundled when present.
 param(
     [switch]$Run,
     [ValidateSet("x64", "arm64")][string]$Arch,
@@ -22,9 +22,9 @@ $out = "build\QuickSnap"
 if (Test-Path "vendor\ffmpeg\$Arch\ffmpeg.exe") {
     Write-Host "Bundling vendor\ffmpeg\$Arch\ffmpeg.exe"
 } elseif ($RequireFFmpeg) {
-    throw "No vendor\ffmpeg\$Arch\ffmpeg.exe. Run scripts\get-ffmpeg.ps1 -Arch $Arch first."
+    throw "No vendor\ffmpeg\$Arch\ffmpeg.exe. Run scripts/build-ffmpeg.sh $Arch first (on macOS, Linux or WSL)."
 } else {
-    Write-Host "No bundled ffmpeg (scripts\get-ffmpeg.ps1 gets one): AI edits will use ffmpeg from PATH."
+    Write-Host "No bundled ffmpeg (scripts/build-ffmpeg.sh builds one): AI edits will use ffmpeg from PATH."
 }
 
 # A running QuickSnap keeps its files locked. Only -Run closes it: it might be in the middle of a recording.

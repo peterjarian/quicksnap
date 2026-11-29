@@ -41,7 +41,7 @@
     <Content Include="..\macos\Resources\ProviderIcons\*.svg" Link="ProviderIcons\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- ffmpeg from scripts/get-ffmpeg.ps1 for the architecture being built, bundled when it's there. -->
+  <!-- ffmpeg from scripts/build-ffmpeg.sh for the architecture being built, and its license, bundled when it's there. -->
   <PropertyGroup>
     <FFmpegDir Condition="'$(RuntimeIdentifier)' == 'win-x64'">vendor\ffmpeg\x64</FFmpegDir>
     <FFmpegDir Condition="'$(RuntimeIdentifier)' == 'win-arm64'">vendor\ffmpeg\arm64</FFmpegDir>

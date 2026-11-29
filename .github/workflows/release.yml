@@ -228,9 +228,40 @@ jobs:
           KEYCHAIN: ${{ steps.signing.outputs.keychain }}
         run: security delete-keychain "$KEYCHAIN" || true
 
+  # Cross-compiled on Linux: llvm-mingw has no Windows-hosted build of configure's shell and make.
+  ffmpeg-windows:
+    name: Windows - build ffmpeg
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # build-ffmpeg.sh pins every source and option, so its hash names the result.
+      - name: Cache ffmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/windows/vendor/ffmpeg
+          key: ffmpeg-windows-${{ hashFiles('apps/windows/scripts/build-ffmpeg.sh') }}
+
+      - name: Build ffmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: apps/windows/scripts/build-ffmpeg.sh x64 arm64
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ffmpeg-windows
+          path: apps/windows/vendor/ffmpeg
+          if-no-files-found: error
+          retention-days: 1
+
   windows:
     name: Windows ${{ matrix.arch }} - build and package
-    needs: preflight
+    needs: [preflight, ffmpeg-windows]
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -250,18 +281,25 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      # get-ffmpeg.ps1 pins the download and its SHA-256, so its hash names the result.
-      - name: Cache ffmpeg
-        id: ffmpeg-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/windows/vendor/ffmpeg/${{ matrix.arch }}
-          key: ffmpeg-windows-${{ matrix.arch }}-${{ hashFiles('apps/windows/scripts/get-ffmpeg.ps1') }}
-
       - name: Get ffmpeg
-        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg-windows
+          path: apps/windows/vendor/ffmpeg
+
+      # The runner is x64, so only the x64 build can run here. It checks that ffmpeg starts (no
+      # missing DLLs) and that the default video encoder, Windows' own h264_mf, works.
+      - name: Check ffmpeg
+        if: matrix.arch == 'x64'
         shell: pwsh
-        run: apps/windows/scripts/get-ffmpeg.ps1 -Arch $env:ARCH
+        run: |
+          $ffmpeg = "apps/windows/vendor/ffmpeg/x64/ffmpeg.exe"
+          & $ffmpeg -hide_banner -version
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg doesn't start." }
+          $out = Join-Path $env:RUNNER_TEMP "check.mp4"
+          & $ffmpeg -hide_banner -nostdin -y -loglevel error -loop 1 -i apps/macos/Resources/AppIcon.png `
+            -t 1 -vf "scale=256:256,gblur=sigma=4,format=yuv420p" -c:v h264_mf -b:v 2M $out
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $out)) { throw "ffmpeg couldn't encode H.264 with h264_mf." }
 
       # The runner image usually has Inno Setup already.
       - name: Install Inno Setup

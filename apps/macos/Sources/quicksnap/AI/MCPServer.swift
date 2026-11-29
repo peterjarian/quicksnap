@@ -612,7 +612,9 @@ final class MCPServer {
             : "rotating (transpose=1 turns it right), flipping, resizing (scale=iw/2:-1) or adjusting colours"
         return tool("ffmpeg", "Run ffmpeg for anything the other tools don't do, such as \(examples). "
                     + "QuickSnap supplies the input and output files. Pixel positions here are the real size, "
-                    + "which edit results tell you, not the size you see.", props)
+                    + "which edit results tell you, not the size you see. "
+                    + "GPL-only filters such as boxblur, delogo and eq may be missing: use gblur or avgblur, drawbox, "
+                    + "and colorlevels, curves or hue instead.", props)
     }
 
     static func tools(isVideo: Bool) -> [[String: Any]] {

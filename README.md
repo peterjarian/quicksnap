@@ -30,6 +30,18 @@ apps/macos/scripts/build.sh --install --run
 
 For AI edits, run `apps/macos/scripts/build-ffmpeg.sh` before building to bundle ffmpeg into the app, or install it yourself (`brew install ffmpeg`). QuickSnap walks you through picking an agent the first time.
 
+### Windows
+
+The Windows version is new and still being tested. It needs Windows 10 (version 2004) or later, and the [.NET 10 SDK](https://dotnet.microsoft.com/download) to build it:
+
+```powershell
+git clone https://github.com/peterjarian/quicksnap.git
+cd quicksnap
+apps\windows\scripts\build.ps1 -Run
+```
+
+It lives in the notification area, and the shortcut is both Ctrl keys (or both Shift keys). For AI edits, run `apps\windows\scripts\get-ffmpeg.ps1` before building to bundle ffmpeg, or install it yourself (`winget install ffmpeg`).
+
 ## License
 
 [MIT](LICENSE)

@@ -9,8 +9,8 @@ name: Release
 #   notarization into a *draft* release, to try the pipeline or a branch without shipping it. A
 #   draft has no tag until it's published, so delete previews instead of publishing them.
 #
-# Version: the tag (v0.2.0 -> 0.2.0) is stamped into Info.plist at build time; the one in the repo
-# is only for local builds. CFBundleVersion is the commit count, so it only ever goes up.
+# Version: the tag (v0.2.0 -> 0.2.0) is stamped into Info.plist at build time; the one in the
+# Xcode project is only for local builds. CFBundleVersion is the commit count, so it only ever goes up.
 #
 # One-time setup, repository secrets (Settings > Secrets and variables > Actions):
 #   CSC_LINK            base64 of a .p12 holding your "Developer ID Application" certificate + key
@@ -163,8 +163,30 @@ jobs:
           VERSION: ${{ needs.preflight.outputs.version }}
           BUILD_NUMBER: ${{ needs.preflight.outputs.build_number }}
         run: |
-          apps/macos/scripts/build.sh --universal --require-ffmpeg \
+          apps/macos/scripts/build.sh --require-ffmpeg \
             --version "$VERSION" --build-number "$BUILD_NUMBER"
+
+      # Fails here rather than at notarization (or on a user's Intel Mac) if the build isn't what
+      # ships: both architectures, and ffmpeg signed like the app.
+      - name: Check bundle
+        working-directory: apps/macos
+        env:
+          SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+        run: |
+          set -euo pipefail
+          APP=build.noindex/Build/Products/Release/QuickSnap.app
+          codesign --verify --strict --verbose=2 "$APP"
+          codesign --verify --strict --verbose=2 "$APP/Contents/Resources/ffmpeg"
+          for bin in "$APP/Contents/MacOS/quicksnap" "$APP/Contents/Resources/ffmpeg"; do
+            test "$(lipo -archs "$bin" | xargs -n1 | sort | xargs)" = "arm64 x86_64"
+            if [[ -n "$SIGN_IDENTITY" ]]; then
+              info="$(codesign -dvv "$bin" 2>&1)"
+              grep -q "^Authority=$SIGN_IDENTITY$" <<< "$info" || { echo "$bin isn't signed with $SIGN_IDENTITY" >&2; exit 1; }
+              grep -q '^Timestamp=' <<< "$info" || { echo "$bin has no secure timestamp" >&2; exit 1; }
+              grep -Eq 'flags=0x[0-9a-f]+\(.*runtime' <<< "$info" || { echo "$bin lacks the hardened runtime" >&2; exit 1; }
+            fi
+          done
+          ls "$APP/Contents/Resources"/ffmpeg-LICENSE* "$APP/Contents/Resources"/ffmpeg-COPYING* >/dev/null
 
       - name: Package DMG
         run: apps/macos/scripts/package-dmg.sh

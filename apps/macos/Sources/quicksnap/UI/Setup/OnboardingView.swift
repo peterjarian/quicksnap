@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// First run, in one window: Welcome → Permissions → AI setup (choose, install, connect, done).

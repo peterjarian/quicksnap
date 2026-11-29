@@ -1,0 +1,12 @@
+// Code signing for builds made in Xcode itself. scripts/build.sh (the pnpm scripts, CI and
+// releases) picks an identity from the keychain and passes it to xcodebuild, which overrides this.
+//
+// The default is ad hoc ("Sign to Run Locally"), which needs no certificate but makes macOS ask
+// for Screen Recording and Input Monitoring again after every rebuild. To keep the grants, name a
+// stable identity in a Local.xcconfig next to this file (it's gitignored), for example the one
+// scripts/setup-dev-signing.sh creates:
+//
+//     CODE_SIGN_IDENTITY = QuickSnap Dev
+CODE_SIGN_IDENTITY = -
+
+#include? "Local.xcconfig"

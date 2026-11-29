@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the ffmpeg that QuickSnap.app bundles for AI edits into vendor/ffmpeg/, where build.sh picks
-# it up. Usage: scripts/build-ffmpeg.sh
+# Builds the ffmpeg that QuickSnap.app bundles for AI edits into vendor/ffmpeg/, where the app
+# build (scripts/bundle-ffmpeg.sh) picks it up. Usage: scripts/build-ffmpeg.sh
 #
 # The result is a universal (arm64 + x86_64), LGPL-only ffmpeg that links nothing but macOS system
 # libraries and frameworks, so it runs on any Mac with macOS 15 or later. It's built from a pinned
@@ -134,7 +134,7 @@ if "$OUT/ffmpeg" -hide_banner -buildconf | grep -Eq -- '--enable-(gpl|nonfree|ve
   echo "error: ffmpeg was configured with GPL, nonfree or (L)GPLv3 parts" >&2; exit 1
 fi
 
-# FFmpeg's license ships next to the binary; build.sh copies it into the app as ffmpeg-<name>.
+# FFmpeg's license ships next to the binary; bundle-ffmpeg.sh copies it into the app as ffmpeg-<name>.
 cp "$SRC/LICENSE.md" "$SRC/COPYING.LGPLv2.1" "$OUT/"
 
 echo

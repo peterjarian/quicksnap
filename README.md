@@ -20,7 +20,7 @@ QuickSnap lives in your menu bar. Tap both ⌘ keys and you have a screenshot on
 
 ## Install
 
-QuickSnap needs macOS 15 or later. There's no download yet, so for now you build it yourself (you'll need Xcode or its Command Line Tools):
+QuickSnap needs macOS 15 or later. There's no download yet, so for now you build it yourself (you'll need Xcode 26 or later):
 
 ```sh
 git clone https://github.com/peterjarian/quicksnap.git

@@ -1,9 +1,8 @@
 # macOS app
-.build/
-.swiftpm/
-*.xcodeproj/xcuserdata/
-build
+xcuserdata/
 build.noindex/
+# Your own signing identity for builds made in Xcode (see apps/macos/Signing.xcconfig)
+apps/macos/Local.xcconfig
 
 # JS
 node_modules/
@@ -15,5 +14,5 @@ dist/
 
 .DS_Store
 
-# ffmpeg built by apps/macos/scripts/build-ffmpeg.sh for build.sh to bundle; never committed
+# ffmpeg built by apps/macos/scripts/build-ffmpeg.sh for the app build to bundle; never committed
 apps/macos/vendor/

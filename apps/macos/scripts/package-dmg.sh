@@ -1,13 +1,13 @@
 #!/bin/bash
 # Wraps a built QuickSnap.app in a drag-to-Applications DMG, the way it's downloaded.
 # Usage: scripts/package-dmg.sh [APP] [DMG]
-#   APP  default build.noindex/QuickSnap.app (build it with scripts/build.sh first)
+#   APP  default build.noindex/Build/Products/Release/QuickSnap.app (scripts/build.sh makes it)
 #   DMG  default build.noindex/QuickSnap.dmg
 # The DMG is signed too when the app is Developer ID signed (release builds).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-APP="${1:-build.noindex/QuickSnap.app}"
+APP="${1:-build.noindex/Build/Products/Release/QuickSnap.app}"
 DMG="${2:-build.noindex/QuickSnap.dmg}"
 [ -d "$APP" ] || { echo "error: $APP doesn't exist; run scripts/build.sh first" >&2; exit 1; }
 

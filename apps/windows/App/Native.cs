@@ -120,6 +120,48 @@ static class Native
     [DllImport("user32.dll")]
     public static extern bool DestroyIcon(nint icon);
 
+    // MARK: Notification area icon
+
+    public const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2;
+    public const uint NIF_MESSAGE = 0x1, NIF_ICON = 0x2, NIF_TIP = 0x4;
+    public const int WM_APP = 0x8000, WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct NOTIFYICONDATAW
+    {
+        public int Size;
+        public nint Window;
+        public uint Id, Flags, CallbackMessage;
+        public nint Icon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Tip;
+        public uint State, StateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Info;
+        public uint TimeoutOrVersion;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string InfoTitle;
+        public uint InfoFlags;
+        public Guid Item;
+        public nint BalloonIcon;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "Shell_NotifyIconW")]
+    public static extern bool Shell_NotifyIcon(uint message, ref NOTIFYICONDATAW data);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "RegisterWindowMessageW")]
+    public static extern uint RegisterWindowMessage(string name);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ICONINFO
+    {
+        public int IsIcon, HotspotX, HotspotY;
+        public nint Mask, Color;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern nint CreateIconIndirect(ref ICONINFO info);
+
+    [DllImport("gdi32.dll")]
+    public static extern nint CreateBitmap(int width, int height, uint planes, uint bitsPerPixel, byte[] bits);
+
     // MARK: Screen pixels (GDI)
 
     public const uint SRCCOPY = 0x00CC0020, CAPTUREBLT = 0x40000000;

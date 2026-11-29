@@ -1,32 +1,39 @@
-using System.Drawing;
-using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
-using Forms = System.Windows.Forms;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace QuickSnap;
 
 /// QuickSnap's icon in the notification area, and the menu it opens.
+///
+/// Talks to the shell directly (Shell_NotifyIcon) instead of through Windows Forms' NotifyIcon,
+/// so the app doesn't have to ship Windows Forms.
 sealed class TrayIcon : IDisposable
 {
-    private readonly Forms.NotifyIcon icon = new() { Text = "QuickSnap" };
+    private const uint CallbackMessage = Native.WM_APP + 1;
+
+    /// Sent to every top-level window when Explorer (re)starts; the icon has to be added again then.
+    private static readonly uint TaskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
+
     private readonly Func<IEnumerable<Control>> items;
+    // A hidden top-level window (not message-only, which misses TaskbarCreated) for the shell's callbacks.
+    private readonly HwndSource window = new(new HwndSourceParameters("QuickSnap tray") { Width = 0, Height = 0, WindowStyle = 0 });
+    private nint icon;
     private Window? menuOwner;
-    private bool recording;
+    private bool recording, disposed;
 
     /// `items`: the menu's entries, asked for each time it opens.
     public TrayIcon(Func<IEnumerable<Control>> items)
     {
         this.items = items;
-        icon.MouseUp += (_, e) =>
-        {
-            if (e.Button is Forms.MouseButtons.Left or Forms.MouseButtons.Right) ShowMenu();
-        };
+        window.AddHook(WndProc);
         Theme.Changed += Redraw;
-        Redraw();
-        icon.Visible = true;
+        icon = BrandIcon.Tray(recording, Theme.TaskbarIsDark);
+        Notify(Native.NIM_ADD);
     }
 
     public bool Recording
@@ -36,20 +43,55 @@ sealed class TrayIcon : IDisposable
 
     public void Dispose()
     {
+        if (disposed) return;
+        disposed = true;
         Theme.Changed -= Redraw;
-        icon.Visible = false;
-        icon.Dispose();
+        Notify(Native.NIM_DELETE);
+        window.RemoveHook(WndProc);
+        window.Dispose();
+        Native.DestroyIcon(icon);
     }
 
     private void Redraw()
     {
-        var old = icon.Icon;
-        icon.Icon = BrandIcon.Tray(recording, Theme.TaskbarIsDark);
-        if (old != null)
+        if (disposed) return;
+        var old = icon;
+        icon = BrandIcon.Tray(recording, Theme.TaskbarIsDark);
+        Notify(Native.NIM_MODIFY);
+        Native.DestroyIcon(old);
+    }
+
+    private bool Notify(uint message)
+    {
+        var data = new Native.NOTIFYICONDATAW
         {
-            Native.DestroyIcon(old.Handle);
-            old.Dispose();
+            Size = Marshal.SizeOf<Native.NOTIFYICONDATAW>(),
+            Window = window.Handle,
+            Id = 1,
+            Flags = Native.NIF_MESSAGE | Native.NIF_ICON | Native.NIF_TIP,
+            CallbackMessage = CallbackMessage,
+            Icon = icon,
+            Tip = "QuickSnap",
+            Info = "",
+            InfoTitle = "",
+        };
+        return Native.Shell_NotifyIcon(message, ref data);
+    }
+
+    private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+    {
+        if (msg == CallbackMessage)
+        {
+            // Without NIM_SETVERSION, lParam is the mouse message itself.
+            var mouse = (int)(lParam & 0xFFFF);
+            if (mouse is Native.WM_LBUTTONUP or Native.WM_RBUTTONUP) ShowMenu();
+            handled = true;
         }
+        else if (msg == TaskbarCreated && TaskbarCreated != 0 && !disposed)
+        {
+            Notify(Native.NIM_ADD);
+        }
+        return 0;
     }
 
     private void ShowMenu()
@@ -61,7 +103,7 @@ sealed class TrayIcon : IDisposable
         menuOwner ??= new Window
         {
             Width = 0, Height = 0, WindowStyle = WindowStyle.None, ShowInTaskbar = false, AllowsTransparency = true,
-            Background = System.Windows.Media.Brushes.Transparent, Left = -10000, Top = -10000, ShowActivated = true,
+            Background = Brushes.Transparent, Left = -10000, Top = -10000, ShowActivated = true,
         };
         menuOwner.Show();
         Native.SetForegroundWindow(new WindowInteropHelper(menuOwner).Handle);
@@ -82,56 +124,96 @@ sealed class TrayIcon : IDisposable
 /// Mirrors the app icon, simplified so it stays crisp at 16 pixels.
 static class BrandIcon
 {
-    public static Icon Tray(bool recording, bool onDark)
+    private const int Size = 32;
+
+    /// A new icon handle; the caller destroys it.
+    public static nint Tray(bool recording, bool onDark)
     {
-        const int size = 32;
-        using var bitmap = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bitmap))
+        var visual = new DrawingVisual();
+        using (var dc = visual.RenderOpen())
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.Clear(Color.Transparent);
-            if (recording) DrawRecording(g, size);
-            else DrawMark(g, size, onDark ? Color.White : Color.Black);
+            if (recording) DrawRecording(dc, Size);
+            else DrawMark(dc, Size, onDark ? Colors.White : Colors.Black);
         }
-        return Icon.FromHandle(bitmap.GetHicon());
+        var rendered = new RenderTargetBitmap(Size, Size, 96, 96, PixelFormats.Pbgra32);
+        rendered.Render(visual);
+        // Icons take straight (not premultiplied) alpha.
+        var pixels = new byte[Size * Size * 4];
+        new FormatConvertedBitmap(rendered, PixelFormats.Bgra32, null, 0).CopyPixels(pixels, Size * 4, 0);
+        return CreateIcon(pixels, Size);
     }
 
-    private static void DrawRecording(Graphics g, float size)
+    private static nint CreateIcon(byte[] bgra, int size)
     {
-        using var red = new SolidBrush(Color.FromArgb(0xFF, 0x45, 0x3A));
-        using var ring = new Pen(Color.FromArgb(0xFF, 0x45, 0x3A), size * 0.09f);
-        g.DrawEllipse(ring, size * 0.08f, size * 0.08f, size * 0.84f, size * 0.84f);
-        g.FillEllipse(red, size * 0.25f, size * 0.25f, size * 0.5f, size * 0.5f);
+        var header = new Native.BITMAPINFOHEADER
+        {
+            Size = Marshal.SizeOf<Native.BITMAPINFOHEADER>(), Width = size, Height = -size, // top-down
+            Planes = 1, BitCount = 32,
+        };
+        var color = Native.CreateDIBSection(0, ref header, 0, out var bits, 0, 0);
+        if (color == 0) return 0;
+        Marshal.Copy(bgra, 0, bits, bgra.Length);
+        // The alpha channel does the masking; the AND mask just has to be there, all zeros.
+        var mask = Native.CreateBitmap(size, size, 1, 1, new byte[(size + 15) / 16 * 2 * size]);
+        try
+        {
+            var info = new Native.ICONINFO { IsIcon = 1, Mask = mask, Color = color };
+            return Native.CreateIconIndirect(ref info);
+        }
+        finally
+        {
+            Native.DeleteObject(color);
+            Native.DeleteObject(mask);
+        }
+    }
+
+    private static void DrawRecording(DrawingContext dc, double size)
+    {
+        var red = new SolidColorBrush(Theme.Red);
+        var center = new Point(size / 2, size / 2);
+        dc.DrawEllipse(null, new Pen(red, size * 0.09), center, size * 0.42, size * 0.42);
+        dc.DrawEllipse(red, null, center, size * 0.25, size * 0.25);
     }
 
     /// Drawn on an 18-unit grid, like the macOS menu bar icon.
-    private static void DrawMark(Graphics g, float size, Color color)
+    private static void DrawMark(DrawingContext dc, double size, Color color)
     {
-        g.ScaleTransform(size / 18f, size / 18f);
-        using var pen = new Pen(color, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-        using var brush = new SolidBrush(color);
+        dc.PushTransform(new ScaleTransform(size / 18, size / 18));
+        var brush = new SolidColorBrush(color);
+        var pen = new Pen(brush, 1.6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
 
         // Viewfinder corners.
-        const float lo = 1.75f, hi = 18 - 1.75f, arm = 4.5f, radius = 2.25f;
-        foreach (var (x, y, dx, dy) in new[] { (lo, lo, 1f, 1f), (hi, lo, -1f, 1f), (hi, hi, -1f, -1f), (lo, hi, 1f, -1f) })
+        const double lo = 1.75, hi = 18 - 1.75, arm = 4.5, radius = 2.25;
+        foreach (var (x, y, dx, dy) in new[] { (lo, lo, 1.0, 1.0), (hi, lo, -1.0, 1.0), (hi, hi, -1.0, -1.0), (lo, hi, 1.0, -1.0) })
         {
-            using var corner = new GraphicsPath();
-            corner.AddLine(x, y + dy * arm, x, y + dy * radius);
-            corner.AddBezier(x, y + dy * radius, x, y + dy * radius * 0.45f, x + dx * radius * 0.45f, y, x + dx * radius, y);
-            corner.AddLine(x + dx * radius, y, x + dx * arm, y);
-            g.DrawPath(pen, corner);
+            var corner = new StreamGeometry();
+            using (var g = corner.Open())
+            {
+                g.BeginFigure(new Point(x, y + dy * arm), isFilled: false, isClosed: false);
+                g.LineTo(new Point(x, y + dy * radius), true, false);
+                g.BezierTo(new Point(x, y + dy * radius * 0.45), new Point(x + dx * radius * 0.45, y), new Point(x + dx * radius, y), true, false);
+                g.LineTo(new Point(x + dx * arm, y), true, false);
+            }
+            dc.DrawGeometry(null, pen, corner);
         }
 
         // Flash burst: four long and four short spikes from a solid core.
-        const float c = 9f;
+        const double c = 9;
         for (var i = 0; i < 8; i++)
         {
             var a = Math.PI / 2 + 0.05 + i * Math.PI / 4;
-            float len = i % 2 == 0 ? 5.6f : 3.3f, w = i % 2 == 0 ? 0.95f : 0.75f;
-            float dx = (float)Math.Cos(a), dy = (float)Math.Sin(a);
-            g.FillPolygon(brush, [new PointF(c - dy * w, c + dx * w), new PointF(c + dx * len, c + dy * len), new PointF(c + dy * w, c - dx * w)]);
+            double len = i % 2 == 0 ? 5.6 : 3.3, w = i % 2 == 0 ? 0.95 : 0.75;
+            double dx = Math.Cos(a), dy = Math.Sin(a);
+            var spike = new StreamGeometry();
+            using (var g = spike.Open())
+            {
+                g.BeginFigure(new Point(c - dy * w, c + dx * w), isFilled: true, isClosed: true);
+                g.LineTo(new Point(c + dx * len, c + dy * len), false, false);
+                g.LineTo(new Point(c + dy * w, c - dx * w), false, false);
+            }
+            dc.DrawGeometry(brush, null, spike);
         }
-        g.FillEllipse(brush, c - 1.6f, c - 1.6f, 3.2f, 3.2f);
+        dc.DrawEllipse(brush, null, new Point(c, c), 1.6, 1.6);
+        dc.Pop();
     }
 }

@@ -4,7 +4,7 @@
 #
 # Runs on macOS or Linux (on Windows, inside WSL): it cross-compiles with llvm-mingw, which it
 # downloads. The result is an LGPL-only ffmpeg.exe with the same components as the Mac one
-# (apps/macos/scripts/build-ffmpeg.sh), with Windows' own Media Foundation H.264/HEVC encoders in
+# (macos/scripts/build-ffmpeg.sh), with Windows' own Media Foundation H.264/HEVC encoders in
 # place of VideoToolbox, linking nothing but DLLs that come with Windows 10 and later. Everything
 # is a pinned release, checked against its SHA-256. Like the Mac x86_64 slice, it's built without
 # hand-written x86 assembly, so no nasm is needed.

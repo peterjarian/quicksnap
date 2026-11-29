@@ -1,7 +1,7 @@
 name: Deploy marketing site
 
-# Vercel's Git auto-deploys are off (apps/marketing/vercel.json), so this workflow is the only
-# thing that ships the site. The Vercel project's Root Directory is apps/marketing; the CLI uploads
+# Vercel's Git auto-deploys are off (marketing/vercel.json), so this workflow is the only
+# thing that ships the site. The Vercel project's Root Directory is marketing; the CLI uploads
 # the repo root so the pnpm workspace and lockfile come along, and Vercel builds there.
 #
 # Once there is a release workflow, switch to t3code's split so the site never links to a release
@@ -12,7 +12,7 @@ on:
   push:
     branches: [main]
     paths:
-      - apps/marketing/**
+      - marketing/**
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - .github/workflows/deploy-marketing.yml

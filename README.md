@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./apps/macos/Resources/AppIcon.png" width="96" height="96" alt="QuickSnap app icon" />
+  <img src="./macos/Resources/AppIcon.png" width="96" height="96" alt="QuickSnap app icon" />
 </p>
 
 <h1 align="center">QuickSnap</h1>
@@ -25,10 +25,10 @@ QuickSnap needs macOS 15 or later. There's no download yet, so for now you build
 ```sh
 git clone https://github.com/peterjarian/quicksnap.git
 cd quicksnap
-apps/macos/scripts/build.sh --install --run
+macos/scripts/build.sh --install --run
 ```
 
-For AI edits, run `apps/macos/scripts/build-ffmpeg.sh` before building to bundle ffmpeg into the app, or install it yourself (`brew install ffmpeg`). QuickSnap walks you through picking an agent the first time.
+For AI edits, run `macos/scripts/build-ffmpeg.sh` before building to bundle ffmpeg into the app, or install it yourself (`brew install ffmpeg`). QuickSnap walks you through picking an agent the first time.
 
 ### Windows
 
@@ -39,10 +39,10 @@ To build it yourself you need the [.NET 10 SDK](https://dotnet.microsoft.com/dow
 ```powershell
 git clone https://github.com/peterjarian/quicksnap.git
 cd quicksnap
-apps\windows\scripts\build.ps1 -Run
+windows\scripts\build.ps1 -Run
 ```
 
-It lives in the notification area, and the shortcut is both Ctrl keys (or both Shift keys). For AI edits, run `apps/windows/scripts/build-ffmpeg.sh` (on macOS, Linux or in WSL) before building to bundle ffmpeg, or install it yourself (`winget install ffmpeg`).
+It lives in the notification area, and the shortcut is both Ctrl keys (or both Shift keys). For AI edits, run `windows/scripts/build-ffmpeg.sh` (on macOS, Linux or in WSL) before building to bundle ffmpeg, or install it yourself (`winget install ffmpeg`).
 
 ## License
 

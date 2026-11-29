@@ -51,6 +51,7 @@ sealed partial class Updater
         timer.Interval = FirstCheck;
         timer.Tick += async (_, _) =>
         {
+            if (timer.Interval == FirstCheck && !Installing) DeleteDownloads();
             timer.Interval = Interval;
             var announced = Available?.Version;
             await Check();
@@ -121,7 +122,7 @@ sealed partial class Updater
         Installing = true;
         try
         {
-            var dir = Path.Combine(Path.GetTempPath(), "QuickSnap Update");
+            var dir = DownloadsFolder;
             Directory.CreateDirectory(dir);
             var setup = Path.Combine(dir, $"QuickSnap-Setup-{Arch}-{release.Version}.exe");
             await Download(release.Setup, setup);
@@ -136,6 +137,16 @@ sealed partial class Updater
         {
             Installing = false;
         }
+    }
+
+    private static string DownloadsFolder => Path.Combine(Path.GetTempPath(), "QuickSnap Update");
+
+    /// The installer of an update that has been installed by now (it's about 50 MB). Not right at
+    /// launch: the installer that just started this copy may still be running from there.
+    private static void DeleteDownloads()
+    {
+        try { if (Directory.Exists(DownloadsFolder)) Directory.Delete(DownloadsFolder, recursive: true); }
+        catch (Exception e) { Log.Write($"Couldn't delete old update downloads: {e.Message}"); }
     }
 
     private static async Task Download(string url, string path)

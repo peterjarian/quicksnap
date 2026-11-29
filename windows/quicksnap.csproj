@@ -8,6 +8,9 @@
     <AssemblyName>quicksnap</AssemblyName>
     <RootNamespace>QuickSnap</RootNamespace>
     <Product>QuickSnap</Product>
+    <!-- The exe's description and company: Windows shows them as the app's name, e.g. on its notifications and in Task Manager. -->
+    <AssemblyTitle>QuickSnap</AssemblyTitle>
+    <Company>QuickSnap</Company>
     <Version>0.1.0</Version>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>

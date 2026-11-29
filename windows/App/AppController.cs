@@ -49,7 +49,9 @@ sealed class AppController : IDisposable
         {
             if (tray is not { } icon) return;
             icon.NotificationClicked = () => InstallUpdate(release);
-            icon.ShowNotification($"QuickSnap {release.Version} is available", "Click to update now, or later from QuickSnap's menu.");
+            icon.ShowNotification($"QuickSnap {release.Version} is available", Updater.IsInstalled
+                ? "Click to update now, or later from QuickSnap's menu."
+                : "Click to download it, or later from QuickSnap's menu.");
         };
         updater.Start();
         if (!settings.ProviderSetupDone) ShowOnboarding();
@@ -352,8 +354,11 @@ sealed class AppController : IDisposable
                     MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
-            var install = MessageBox.Show($"QuickSnap {release.Version} is available; you have {Updater.Current}. Install it now?\n\n" +
-                "QuickSnap closes while it updates and opens again when it's done.",
+            // A copy that wasn't installed can't update itself: Install opens the release page instead.
+            var question = Updater.IsInstalled
+                ? "Install it now?\n\nQuickSnap closes while it updates and opens again when it's done."
+                : "Open its download page?\n\nThis copy of QuickSnap wasn't installed with its installer, so it can't update itself.";
+            var install = MessageBox.Show($"QuickSnap {release.Version} is available; you have {Updater.Current}. {question}",
                 "A new version of QuickSnap is available", MessageBoxButton.YesNo, MessageBoxImage.Information);
             if (install == MessageBoxResult.Yes) InstallUpdate(release);
         }

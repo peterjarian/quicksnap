@@ -631,6 +631,19 @@ enum ACPSession {
                 body += "\n\n(Images aren't attached. Use the quicksnap zoom or frame tools to look at the content first.)"
             }
             prompt.append(["type": "text", "text": body])
+            // The edit is finished once result.json is written; don't wait for the agent's closing words.
+            let finished = AIEditor.finishedFile(dir)
+            let watcher = Task.detached {
+                while !Task.isCancelled {
+                    if FileManager.default.fileExists(atPath: finished.path) {
+                        conn.notify("session/cancel", ["sessionId": sessionID])
+                        conn.close()
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                }
+            }
+            defer { watcher.cancel() }
             do {
                 let result = try await conn.request("session/prompt", ["sessionId": sessionID, "prompt": prompt], timeout: 150)
                 let edited = ["output.png", "output.mp4", "result.json"].contains {
@@ -647,6 +660,8 @@ enum ACPSession {
             } catch is ACPConnection.Timeout {
                 conn.notify("session/cancel", ["sessionId": sessionID])
                 throw AIEditor.AIError.timedOut
+            } catch is ACPConnection.RPCError where FileManager.default.fileExists(atPath: finished.path) {
+                return "" // we closed it ourselves; the edit's message is in result.json
             }
             return reply.text
         } catch let e as ACPConnection.RPCError {

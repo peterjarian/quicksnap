@@ -20,10 +20,10 @@ QuickSnap sits in your menu bar or system tray. Tap both ⌘ keys (both Ctrl key
 
 ## Download
 
-Get the latest version from the [releases page](https://github.com/peterjarian/quicksnap/releases/latest):
+macOS and Windows have their own releases:
 
-- **macOS** (15 or later): `QuickSnap.dmg`
-- **Windows** (10 or later): `QuickSnap-Setup-x64.exe`, or `-arm64` for Windows on Arm. The Windows app is new and not code signed yet, so the first time you open it, SmartScreen asks you to confirm (More info > Run anyway).
+- **macOS** (15 or later): `QuickSnap.dmg` from the [latest macOS release](https://github.com/peterjarian/quicksnap/releases/latest)
+- **Windows** (10 or later): `QuickSnap-Setup-x64.exe`, or `-arm64` for Windows on Arm, from the [latest Windows release](https://github.com/peterjarian/quicksnap/releases?q=windows-v&expanded=true). The Windows app is new and not code signed yet, so the first time you open it, SmartScreen asks you to confirm (More info > Run anyway).
 
 QuickSnap helps you pick an agent the first time you use it.
 

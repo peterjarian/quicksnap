@@ -14,7 +14,9 @@
     "win:dev": "powershell -ExecutionPolicy Bypass -File windows/scripts/build.ps1 -Run",
     "win:build": "powershell -ExecutionPolicy Bypass -File windows/scripts/build.ps1",
     "win:ffmpeg": "windows/scripts/build-ffmpeg.sh",
-    "release": "macos/scripts/release.sh",
-    "release:preview": "macos/scripts/release.sh --preview"
+    "release:mac": ".github/scripts/release.sh macos",
+    "release:mac:preview": ".github/scripts/release.sh macos --preview",
+    "release:win": ".github/scripts/release.sh windows",
+    "release:win:preview": ".github/scripts/release.sh windows --preview"
   }
 }

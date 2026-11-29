@@ -1,22 +1,53 @@
 #!/bin/bash
-# Builds QuickSnap.app. Usage: scripts/build.sh [--install] [--run]
-#   --install  copy to /Applications (a stable path keeps macOS permissions attached)
-#   --run      launch it afterwards
+# Builds QuickSnap.app. Usage: scripts/build.sh [options]
+#
+#   --dev                debug build of "QuickSnap Dev" (dev.quicksnap.app.dev), which lives next to a
+#                        release install instead of replacing it (`pnpm mac:dev`).
+#   --install            copy to a stable path, which keeps macOS permissions attached:
+#                        /Applications/QuickSnap.app, or ~/Applications/QuickSnap Dev.app with --dev
+#   --run                launch it afterwards
+#   --universal          build for arm64 and x86_64 (releases)
+#   --version X.Y.Z      set CFBundleShortVersionString (default: Resources/Info.plist)
+#   --build-number N     set CFBundleVersion (default: Resources/Info.plist)
+#   --require-ffmpeg     fail instead of building without a bundled ffmpeg (releases)
+#
+# Signing: $SIGN_IDENTITY if set, else the first of "Developer ID Application" (not with --dev),
+# "Apple Development" and "QuickSnap Dev" (scripts/setup-dev-signing.sh makes that one) in your
+# keychain, else ad hoc. Ad hoc builds lose Screen Recording and Input Monitoring on every rebuild.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-INSTALL=0; RUN=0
-for arg in "$@"; do
-  case "$arg" in
+DEV=0; INSTALL=0; RUN=0; UNIVERSAL=0; REQUIRE_FFMPEG=0; VERSION=""; BUILD_NUMBER=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dev) DEV=1 ;;
     --install) INSTALL=1 ;;
     --run) RUN=1 ;;
+    --universal) UNIVERSAL=1 ;;
+    --require-ffmpeg) REQUIRE_FFMPEG=1 ;;
+    --version) VERSION="${2:?--version needs a value}"; shift ;;
+    --build-number) BUILD_NUMBER="${2:?--build-number needs a value}"; shift ;;
+    *) echo "error: unknown option $1 (see the top of $0)" >&2; exit 1 ;;
   esac
+  shift
 done
 
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/quicksnap"
+if [ "$DEV" = 1 ]; then
+  CONFIG=debug; NAME="QuickSnap Dev"; BUNDLE_ID=dev.quicksnap.app.dev
+  INSTALL_PATH="$HOME/Applications/QuickSnap Dev.app"
+else
+  CONFIG=release; NAME=QuickSnap; BUNDLE_ID=dev.quicksnap.app
+  INSTALL_PATH=/Applications/QuickSnap.app
+fi
 
-APP=build.noindex/QuickSnap.app  # .noindex keeps Spotlight/Launchpad from listing a second QuickSnap
+# --- Compile --------------------------------------------------------------------------------------
+SWIFT_ARGS=(-c "$CONFIG")
+[ "$UNIVERSAL" = 1 ] && SWIFT_ARGS+=(--arch arm64 --arch x86_64)
+swift build "${SWIFT_ARGS[@]}"
+BIN="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)/quicksnap"
+
+# --- Bundle ---------------------------------------------------------------------------------------
+APP="build.noindex/$NAME.app"  # .noindex keeps Spotlight/Launchpad from listing a second QuickSnap
 ln -sfn build.noindex build  # old path still works
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -28,7 +59,17 @@ SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
 MIN_VERSION="$(otool -l "$APP/Contents/MacOS/quicksnap" | awk '/LC_BUILD_VERSION/ { f = 1 } f && $1 == "minos" { print $2; exit }')"
 vtool -set-build-version macos "$MIN_VERSION" "$SDK_VERSION" -replace \
   -output "$APP/Contents/MacOS/quicksnap" "$APP/Contents/MacOS/quicksnap"
-cp Resources/Info.plist "$APP/Contents/Info.plist"
+
+PLIST="$APP/Contents/Info.plist"
+cp Resources/Info.plist "$PLIST"
+plist_set() { /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST"; }
+plist_set CFBundleIdentifier "$BUNDLE_ID"
+plist_set CFBundleName "$NAME"
+plist_set CFBundleDisplayName "$NAME"
+[ -n "$VERSION" ] && plist_set CFBundleShortVersionString "$VERSION"
+[ -n "$BUILD_NUMBER" ] && plist_set CFBundleVersion "$BUILD_NUMBER"
+plutil -lint -s "$PLIST"
+
 # ACP registry snapshot + provider icons (refresh with scripts/update-acp-registry.sh).
 cp Resources/acp-registry.json "$APP/Contents/Resources/"
 cp -R Resources/ProviderIcons "$APP/Contents/Resources/ProviderIcons"
@@ -48,6 +89,7 @@ if [ -n "$FFMPEG" ]; then
   if otool -L "$FFMPEG" | tail -n +2 | grep -Eq '/(opt/homebrew|usr/local)/'; then
     echo "warning: $FFMPEG links Homebrew libraries, so it only works on Macs with them installed." >&2
     echo "         Bundle a static build for distribution." >&2
+    [ "$REQUIRE_FFMPEG" = 0 ] || exit 1
   fi
   cp "$FFMPEG" "$APP/Contents/Resources/ffmpeg"
   chmod 755 "$APP/Contents/Resources/ffmpeg"
@@ -59,48 +101,66 @@ if [ -n "$FFMPEG" ]; then
     [ -f "$f" ] || continue
     cp "$f" "$APP/Contents/Resources/ffmpeg-$(basename "$f")"; LICENSES=1
   done
-  [ "$LICENSES" = 1 ] || echo "warning: no LICENSE/COPYING found next to $FFMPEG; add ffmpeg's license to Resources before distributing." >&2
+  if [ "$LICENSES" = 0 ]; then
+    echo "warning: no LICENSE/COPYING found next to $FFMPEG; add ffmpeg's license to Resources before distributing." >&2
+    [ "$REQUIRE_FFMPEG" = 0 ] || exit 1
+  fi
   cp ../../THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
   echo "Bundled ffmpeg from $FFMPEG ($("$FFMPEG" -hide_banner -version | head -1))"
+elif [ "$REQUIRE_FFMPEG" = 1 ]; then
+  echo "error: no ffmpeg to bundle. Run scripts/build-ffmpeg.sh or set FFMPEG_PATH." >&2
+  exit 1
 else
   echo "note: no ffmpeg bundled (run scripts/build-ffmpeg.sh or set FFMPEG_PATH). AI edits will use ffmpeg"
   echo "      from the user's PATH if there is one, e.g. \`brew install ffmpeg\`."
 fi
 
-# Sign with a stable identity if there is one, so Screen Recording / Input Monitoring
-# grants survive rebuilds. Falls back to ad-hoc signing.
+# --- Sign -----------------------------------------------------------------------------------------
+# A stable identity keeps Screen Recording / Input Monitoring grants across rebuilds: macOS ties
+# them to the signing certificate, and an ad hoc signature changes with every build.
+# Identities are matched by name without -v, so an untrusted self-signed "QuickSnap Dev" counts.
+find_identity() {
+  { security find-identity -p codesigning || true; } | { grep -F "\"$1" || true; } | head -1 | sed -E 's/.*"(.*)".*/\1/'
+}
 IDENTITY="${SIGN_IDENTITY:-}"
 if [ -z "$IDENTITY" ]; then
-  if security find-identity -v -p codesigning | grep -q "Apple Development"; then
-    IDENTITY="$(security find-identity -v -p codesigning | grep "Apple Development" | head -1 | sed -E 's/.*"(.*)"/\1/')"
-  elif security find-identity -v -p codesigning | grep -q "QuickSnap Dev"; then
-    IDENTITY="QuickSnap Dev"
-  fi
+  CANDIDATES=("Apple Development" "QuickSnap Dev")
+  [ "$DEV" = 0 ] && CANDIDATES=("Developer ID Application" "${CANDIDATES[@]}")
+  for c in "${CANDIDATES[@]}"; do
+    IDENTITY="$(find_identity "$c")"
+    [ -n "$IDENTITY" ] && break
+  done
 fi
+# Developer ID builds get the hardened runtime and a secure timestamp, which notarization requires.
+SIGN_ARGS=(--force --sign "${IDENTITY:--}")
+case "$IDENTITY" in "Developer ID Application"*) SIGN_ARGS+=(--options runtime --timestamp) ;; esac
+# Nested executables are signed first, with the same identity.
 if [ -f "$APP/Contents/Resources/ffmpeg" ]; then
-  # Nested executables are signed first, with the same identity. With a real identity, use the
-  # hardened runtime (and a secure timestamp for Developer ID) so the app can be notarized.
-  if [ -n "$IDENTITY" ]; then
-    TIMESTAMP=()
-    case "$IDENTITY" in *"Developer ID"*) TIMESTAMP=(--timestamp) ;; esac
-    codesign --force --sign "$IDENTITY" --options runtime ${TIMESTAMP[@]+"${TIMESTAMP[@]}"} \
-      "$APP/Contents/Resources/ffmpeg"
-  else
-    codesign --force --sign - "$APP/Contents/Resources/ffmpeg"
-  fi
+  codesign "${SIGN_ARGS[@]}" "$APP/Contents/Resources/ffmpeg"
 fi
-codesign --force --sign "${IDENTITY:--}" --identifier dev.quicksnap.app "$APP"
-echo "Built $APP (signed: ${IDENTITY:-ad-hoc})"
+codesign "${SIGN_ARGS[@]}" --identifier "$BUNDLE_ID" "$APP"
+codesign --verify --strict "$APP"
+echo "Built $APP ($(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$PLIST")," \
+  "$(lipo -archs "$APP/Contents/MacOS/quicksnap"), signed: ${IDENTITY:-ad hoc})"
+if [ -z "$IDENTITY" ]; then
+  echo "warning: signed ad hoc, so macOS asks for Screen Recording and Input Monitoring again after" >&2
+  echo "         every rebuild. Run scripts/setup-dev-signing.sh once to fix that." >&2
+fi
+
+# --- Install and run ------------------------------------------------------------------------------
+quit_quicksnap() { for p in quicksnap QuickSnap Quicksnap; do pkill -x "$p" 2>/dev/null || true; done; }
 
 if [ "$INSTALL" = 1 ]; then
-  for p in quicksnap QuickSnap Quicksnap; do pkill -x "$p" 2>/dev/null || true; done
-  rm -rf /Applications/QuickSnap.app
-  cp -R "$APP" /Applications/QuickSnap.app
-  APP=/Applications/QuickSnap.app
+  quit_quicksnap
+  mkdir -p "$(dirname "$INSTALL_PATH")"
+  rm -rf "$INSTALL_PATH"
+  cp -R "$APP" "$INSTALL_PATH"
+  APP="$INSTALL_PATH"
   echo "Installed to $APP"
 fi
 
 if [ "$RUN" = 1 ]; then
-  for p in quicksnap QuickSnap Quicksnap; do pkill -x "$p" 2>/dev/null || true; done
+  # Quits every QuickSnap, the release one too: two copies would both answer ⌘⌘.
+  quit_quicksnap
   open "$APP"
 fi

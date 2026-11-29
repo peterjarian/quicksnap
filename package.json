@@ -5,7 +5,13 @@
   "scripts": {
     "dev": "pnpm --filter marketing dev",
     "build": "pnpm --filter marketing build",
+    "mac:dev": "apps/macos/scripts/build.sh --dev --install --run",
+    "mac:setup-signing": "apps/macos/scripts/setup-dev-signing.sh",
     "mac:build": "apps/macos/scripts/build.sh",
-    "mac:install": "apps/macos/scripts/build.sh --install --run"
+    "mac:install": "apps/macos/scripts/build.sh --install --run",
+    "mac:dmg": "apps/macos/scripts/build.sh && apps/macos/scripts/package-dmg.sh",
+    "mac:ffmpeg": "apps/macos/scripts/build-ffmpeg.sh",
+    "release": "apps/macos/scripts/release.sh",
+    "release:preview": "apps/macos/scripts/release.sh --preview"
   }
 }

@@ -1,0 +1,141 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Skips the jobs a pull request can't affect; macOS minutes are the slow ones. Pushes to main run
+  # everything, and so does any diff that can't be resolved.
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.detect.outputs.macos }}
+      marketing: ${{ steps.detect.outputs.marketing }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect affected jobs
+        id: detect
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] || ! files="$(git diff --name-only "$BASE_SHA"...HEAD)"; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"; echo "marketing=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          printf '%s\n' "$files"
+          affects() { grep -Eq "$1" <<< "$files" && echo true || echo false; }
+          echo "macos=$(affects '^(apps/macos/|THIRD_PARTY_NOTICES\.md|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "marketing=$(affects '^(apps/marketing/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
+
+  scripts:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # shellcheck comes with the Ubuntu runner image.
+      - name: ShellCheck
+        run: shellcheck --severity=warning apps/macos/scripts/*.sh
+
+  macos:
+    name: Build macOS app
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: xcodebuild -version && swift --version
+
+      - name: Cache SwiftPM build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.build
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('apps/macos/Package.swift', 'apps/macos/Package.resolved') }}-${{ github.sha }}
+          restore-keys: swiftpm-${{ runner.os }}-${{ hashFiles('apps/macos/Package.swift', 'apps/macos/Package.resolved') }}-
+
+      # The same script developers and releases use. Ad hoc signed, no ffmpeg: this checks that the
+      # app compiles and bundles, and release.yml builds the shipping configuration.
+      - name: Build app
+        run: apps/macos/scripts/build.sh
+
+      - name: Check bundle
+        working-directory: apps/macos
+        run: |
+          set -euo pipefail
+          APP=build.noindex/QuickSnap.app
+          plutil -lint "$APP/Contents/Info.plist"
+          codesign --verify --strict --verbose=2 "$APP"
+          test -f "$APP/Contents/Resources/AppIcon.icns"
+          test -f "$APP/Contents/Resources/acp-registry.json"
+
+  marketing:
+    name: Build marketing site
+    needs: changes
+    if: needs.changes.outputs.marketing == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+
+      # Corepack installs the pnpm version pinned in package.json's packageManager.
+      - name: Setup pnpm
+        run: corepack enable
+
+      - name: Install
+        run: pnpm install --frozen-lockfile --filter marketing...
+
+      - name: Build
+        run: pnpm build
+
+  # The one job to require in branch protection: it passes when every other job passed or was
+  # skipped as unaffected.
+  check:
+    name: Check
+    needs: [changes, scripts, macos, marketing]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every job to pass or skip
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for r in $RESULTS; do
+            [[ "$r" == success || "$r" == skipped ]] || { echo "A job finished as $r." >&2; exit 1; }
+          done

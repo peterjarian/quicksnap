@@ -10,8 +10,6 @@
     <Product>QuickSnap</Product>
     <Version>0.1.0</Version>
     <UseWPF>true</UseWPF>
-    <!-- Windows Forms only for the tray icon and the folder / file pickers. -->
-    <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <StartupObject>QuickSnap.Program</StartupObject>
@@ -20,17 +18,11 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <!-- Lets the project compile (not run) on macOS and Linux too. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <!-- WPF0001: the Fluent theme (ThemeMode) is still marked experimental.
-         WFO0003: Windows Forms wants DPI awareness set its own way, but this is a WPF app and the manifest is how WPF gets it. -->
-    <NoWarn>$(NoWarn);WPF0001;WFO0003</NoWarn>
+    <!-- WPF0001: the Fluent theme (ThemeMode) is still marked experimental. -->
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
     <!-- Build output and ffmpeg's sources (zlib ships C# samples) aren't part of the app. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);build/**;vendor/**</DefaultItemExcludes>
   </PropertyGroup>
-
-  <ItemGroup>
-    <Using Remove="System.Windows.Forms" />
-    <Using Remove="System.Drawing" />
-  </ItemGroup>
 
   <ItemGroup>
     <Resource Include="Resources\AppIcon.ico" />

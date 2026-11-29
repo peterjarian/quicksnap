@@ -8,7 +8,7 @@ importers:
 
   .: {}
 
-  apps/marketing:
+  marketing:
     dependencies:
       '@astrojs/sitemap':
         specifier: ^3.7.6

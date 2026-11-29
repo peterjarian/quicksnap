@@ -42,10 +42,10 @@ jobs:
           fi
           printf '%s\n' "$files"
           affects() { grep -Eq "$1" <<< "$files" && echo true || echo false; }
-          echo "macos=$(affects '^(apps/macos/|THIRD_PARTY_NOTICES\.md|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
-          # The Windows app shares the registry snapshot, provider icons and app icon in apps/macos/Resources.
-          echo "windows=$(affects '^(apps/windows/|apps/macos/Resources/|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
-          echo "marketing=$(affects '^(apps/marketing/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "macos=$(affects '^(macos/|THIRD_PARTY_NOTICES\.md|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
+          # The Windows app shares the registry snapshot, provider icons and app icon in macos/Resources.
+          echo "windows=$(affects '^(windows/|macos/Resources/|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "marketing=$(affects '^(marketing/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
 
   scripts:
     name: Shell scripts
@@ -59,7 +59,7 @@ jobs:
 
       # shellcheck comes with the Ubuntu runner image.
       - name: ShellCheck
-        run: shellcheck --severity=warning apps/macos/scripts/*.sh apps/windows/scripts/*.sh
+        run: shellcheck --severity=warning macos/scripts/*.sh windows/scripts/*.sh
 
   macos:
     name: Build macOS app
@@ -80,10 +80,10 @@ jobs:
       # signed, no ffmpeg: this checks that the app compiles for both architectures and bundles,
       # and release.yml builds the shipping configuration.
       - name: Build app
-        run: apps/macos/scripts/build.sh
+        run: macos/scripts/build.sh
 
       - name: Check bundle
-        working-directory: apps/macos
+        working-directory: macos
         run: |
           set -euo pipefail
           APP=build.noindex/Build/Products/Release/QuickSnap.app
@@ -116,11 +116,11 @@ jobs:
       # The same script developers use. No ffmpeg: this checks that the app compiles and bundles.
       - name: Build app
         shell: pwsh
-        run: apps/windows/scripts/build.ps1
+        run: windows/scripts/build.ps1
 
       - name: Check build
         shell: pwsh
-        working-directory: apps/windows/build/QuickSnap
+        working-directory: windows/build/QuickSnap
         run: |
           foreach ($file in "quicksnap.exe", "acp-registry.json", "ProviderIcons/claude-acp.svg") {
             if (-not (Test-Path $file)) { throw "Missing $file" }
@@ -134,7 +134,7 @@ jobs:
             choco install innosetup --yes --no-progress
             if ($LASTEXITCODE -ne 0) { throw "Couldn't install Inno Setup." }
           }
-          apps/windows/scripts/package.ps1 -Arch x64
+          windows/scripts/package.ps1 -Arch x64
 
   marketing:
     name: Build marketing site

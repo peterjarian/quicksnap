@@ -4,7 +4,7 @@
 # the app. Not meant to be run by hand; it reads Xcode's build settings from the environment.
 #
 # ffmpeg powers AI edits (blur/redact/trim videos and more). It isn't in git: this bundles the one
-# at $FFMPEG_PATH, or apps/macos/vendor/ffmpeg/ffmpeg (build it with scripts/build-ffmpeg.sh).
+# at $FFMPEG_PATH, or macos/vendor/ffmpeg/ffmpeg (build it with scripts/build-ffmpeg.sh).
 # Without it the app uses an ffmpeg on the user's PATH (e.g. Homebrew); AI edits don't work with
 # neither. REQUIRE_FFMPEG=YES (releases) turns a missing or non-distributable ffmpeg into an error.
 set -euo pipefail
@@ -20,7 +20,7 @@ mkdir -p "$RESOURCES"
 rm -f "$RESOURCES"/ffmpeg "$RESOURCES"/ffmpeg-LICENSE* "$RESOURCES"/ffmpeg-COPYING*
 # The notices are this phase's declared output. Writing them on every run is what makes Xcode sign
 # the app again after the files here changed; without that an incremental build keeps a stale seal.
-cp ../../THIRD_PARTY_NOTICES.md "$RESOURCES/"
+cp ../THIRD_PARTY_NOTICES.md "$RESOURCES/"
 
 FFMPEG="${FFMPEG_PATH:-}"
 [ -z "$FFMPEG" ] && [ -x vendor/ffmpeg/ffmpeg ] && FFMPEG=vendor/ffmpeg/ffmpeg

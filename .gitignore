@@ -1,13 +1,13 @@
 # macOS app
 xcuserdata/
 build.noindex/
-# Your own signing identity for builds made in Xcode (see apps/macos/Signing.xcconfig)
-apps/macos/Local.xcconfig
+# Your own signing identity for builds made in Xcode (see macos/Signing.xcconfig)
+macos/Local.xcconfig
 
 # Windows app
-apps/windows/bin/
-apps/windows/obj/
-apps/windows/build/
+windows/bin/
+windows/obj/
+windows/build/
 
 # JS
 node_modules/
@@ -19,7 +19,7 @@ dist/
 
 .DS_Store
 
-# ffmpeg built by apps/macos/scripts/build-ffmpeg.sh for the app build to bundle; never committed
-apps/macos/vendor/
-# ffmpeg built by apps/windows/scripts/build-ffmpeg.sh for build.ps1 to bundle; never committed
-apps/windows/vendor/
+# ffmpeg built by macos/scripts/build-ffmpeg.sh for the app build to bundle; never committed
+macos/vendor/
+# ffmpeg built by windows/scripts/build-ffmpeg.sh for build.ps1 to bundle; never committed
+windows/vendor/

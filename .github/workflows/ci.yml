@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       macos: ${{ steps.detect.outputs.macos }}
+      windows: ${{ steps.detect.outputs.windows }}
       marketing: ${{ steps.detect.outputs.marketing }}
     steps:
       - name: Checkout
@@ -37,11 +38,13 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]] || ! files="$(git diff --name-only "$BASE_SHA"...HEAD)"; then
-            echo "macos=true" >> "$GITHUB_OUTPUT"; echo "marketing=true" >> "$GITHUB_OUTPUT"; exit 0
+            echo "macos=true" >> "$GITHUB_OUTPUT"; echo "windows=true" >> "$GITHUB_OUTPUT"; echo "marketing=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           printf '%s\n' "$files"
           affects() { grep -Eq "$1" <<< "$files" && echo true || echo false; }
           echo "macos=$(affects '^(apps/macos/|THIRD_PARTY_NOTICES\.md|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
+          # The Windows app shares the registry snapshot, provider icons and app icon in apps/macos/Resources.
+          echo "windows=$(affects '^(apps/windows/|apps/macos/Resources/|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
           echo "marketing=$(affects '^(apps/marketing/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
 
   scripts:
@@ -95,6 +98,36 @@ jobs:
           test -f "$APP/Contents/Resources/AppIcon.icns"
           test -f "$APP/Contents/Resources/acp-registry.json"
 
+  windows:
+    name: Build Windows app
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      # The same script developers use. No ffmpeg: this checks that the app compiles and bundles.
+      - name: Build app
+        shell: pwsh
+        run: apps/windows/scripts/build.ps1
+
+      - name: Check build
+        shell: pwsh
+        working-directory: apps/windows/build/QuickSnap
+        run: |
+          foreach ($file in "quicksnap.exe", "acp-registry.json", "ProviderIcons/claude-acp.svg") {
+            if (-not (Test-Path $file)) { throw "Missing $file" }
+          }
+
   marketing:
     name: Build marketing site
     needs: changes
@@ -126,7 +159,7 @@ jobs:
   # skipped as unaffected.
   check:
     name: Check
-    needs: [changes, scripts, macos, marketing]
+    needs: [changes, scripts, macos, windows, marketing]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2

@@ -11,6 +11,9 @@
     "mac:install": "apps/macos/scripts/build.sh --install --run",
     "mac:dmg": "apps/macos/scripts/build.sh && apps/macos/scripts/package-dmg.sh",
     "mac:ffmpeg": "apps/macos/scripts/build-ffmpeg.sh",
+    "win:dev": "powershell -ExecutionPolicy Bypass -File apps/windows/scripts/build.ps1 -Run",
+    "win:build": "powershell -ExecutionPolicy Bypass -File apps/windows/scripts/build.ps1",
+    "win:ffmpeg": "powershell -ExecutionPolicy Bypass -File apps/windows/scripts/get-ffmpeg.ps1",
     "release": "apps/macos/scripts/release.sh",
     "release:preview": "apps/macos/scripts/release.sh --preview"
   }

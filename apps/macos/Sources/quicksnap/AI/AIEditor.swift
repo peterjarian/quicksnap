@@ -130,7 +130,8 @@ enum AIEditor {
             "--no-session-persistence",
             "--system-prompt", system,
         ]
-        let result = try await run(binary, args, stdin: stdin, cwd: dir)
+        let result = try await run(binary, args, stdin: stdin, cwd: dir, stopWhen: finishedFile(dir))
+        if result.stoppedEarly { return "" } // the edit's message is in result.json
         var lastError: String?
         for line in result.stdout.split(separator: 0x0A) {
             guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
@@ -165,13 +166,17 @@ enum AIEditor {
         }
         // `-i` takes multiple values, so end option parsing before the prompt.
         args += ["--", text]
-        let result = try await run(binary, args, stdin: nil, cwd: dir)
+        let result = try await run(binary, args, stdin: nil, cwd: dir, stopWhen: finishedFile(dir))
         if let data = try? Data(contentsOf: outURL), let out = String(data: data, encoding: .utf8) {
             return out
         }
         if FileManager.default.fileExists(atPath: dir.appendingPathComponent("result.json").path) { return "" }
         throw classify(.codex, failureText("codex", result))
     }
+
+    /// The MCP server writes this when the model finishes an edit. Whatever the model says after
+    /// that is never shown, so the CLI is stopped as soon as it appears instead of waiting a turn or two.
+    static func finishedFile(_ dir: URL) -> URL { dir.appendingPathComponent("result.json") }
 
     /// Turns raw CLI failure text into a specific error where we can recognize it.
     private static func classify(_ p: AIProvider, _ text: String) -> AIError {
@@ -259,9 +264,13 @@ enum AIEditor {
         var stdout: Data
         var stderr: Data
         var status: Int32
+        /// Stopped by us because `stopWhen` appeared, not by its own exit.
+        var stoppedEarly = false
     }
 
-    static func run(_ binary: String, _ args: [String], stdin: Data?, cwd: URL, timeout: TimeInterval = 150) async throws -> ProcessResult {
+    /// `stopWhen`: a file whose appearance means the work is done; the process is then terminated.
+    static func run(_ binary: String, _ args: [String], stdin: Data?, cwd: URL, timeout: TimeInterval = 150,
+                    stopWhen: URL? = nil) async throws -> ProcessResult {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
@@ -292,6 +301,23 @@ enum AIEditor {
                 var timedOut = false
                 let killer = DispatchWorkItem { if p.isRunning { timedOut = true; p.terminate() } }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+                let state = NSLock()
+                var stoppedEarly = false, exited = false
+                if let stopWhen {
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        while !state.withLock({ exited }) {
+                            if FileManager.default.fileExists(atPath: stopWhen.path) {
+                                state.withLock { stoppedEarly = true }
+                                p.terminate()
+                                // A CLI that lingers over its shutdown isn't worth waiting for either.
+                                usleep(300_000)
+                                if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+                                return
+                            }
+                            usleep(20_000)
+                        }
+                    }
+                }
 
                 var errData = Data()
                 let group = DispatchGroup()
@@ -304,10 +330,12 @@ enum AIEditor {
                 group.wait()
                 p.waitUntilExit()
                 killer.cancel()
-                if timedOut {
+                let early = state.withLock { exited = true; return stoppedEarly }
+                if timedOut && !early {
                     continuation.resume(throwing: AIError.timedOut)
                 } else {
-                    continuation.resume(returning: ProcessResult(stdout: outData, stderr: errData, status: p.terminationStatus))
+                    continuation.resume(returning: ProcessResult(stdout: outData, stderr: errData, status: p.terminationStatus,
+                                                                 stoppedEarly: early))
                 }
             }
         }

@@ -39,8 +39,8 @@ xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" \
   --output-partial-info-plist /dev/null >/dev/null
 
 # ffmpeg for AI edits (blur/redact/trim videos and more). Not in git: bundle one from
-# $FFMPEG_PATH, or apps/macos/vendor/ffmpeg/ffmpeg if present. Without it the app uses an ffmpeg
-# on the user's PATH (e.g. Homebrew); AI edits don't work with neither.
+# $FFMPEG_PATH, or apps/macos/vendor/ffmpeg/ffmpeg (build it with scripts/build-ffmpeg.sh). Without
+# it the app uses an ffmpeg on the user's PATH (e.g. Homebrew); AI edits don't work with neither.
 FFMPEG="${FFMPEG_PATH:-}"
 [ -z "$FFMPEG" ] && [ -x vendor/ffmpeg/ffmpeg ] && FFMPEG=vendor/ffmpeg/ffmpeg
 if [ -n "$FFMPEG" ]; then
@@ -63,7 +63,7 @@ if [ -n "$FFMPEG" ]; then
   cp ../../THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
   echo "Bundled ffmpeg from $FFMPEG ($("$FFMPEG" -hide_banner -version | head -1))"
 else
-  echo "note: no ffmpeg bundled (set FFMPEG_PATH or add vendor/ffmpeg/ffmpeg). AI edits will use ffmpeg"
+  echo "note: no ffmpeg bundled (run scripts/build-ffmpeg.sh or set FFMPEG_PATH). AI edits will use ffmpeg"
   echo "      from the user's PATH if there is one, e.g. \`brew install ffmpeg\`."
 fi
 
@@ -78,8 +78,16 @@ if [ -z "$IDENTITY" ]; then
   fi
 fi
 if [ -f "$APP/Contents/Resources/ffmpeg" ]; then
-  # Nested executables are signed first, with the same identity.
-  codesign --force --sign "${IDENTITY:--}" "$APP/Contents/Resources/ffmpeg"
+  # Nested executables are signed first, with the same identity. With a real identity, use the
+  # hardened runtime (and a secure timestamp for Developer ID) so the app can be notarized.
+  if [ -n "$IDENTITY" ]; then
+    TIMESTAMP=()
+    case "$IDENTITY" in *"Developer ID"*) TIMESTAMP=(--timestamp) ;; esac
+    codesign --force --sign "$IDENTITY" --options runtime ${TIMESTAMP[@]+"${TIMESTAMP[@]}"} \
+      "$APP/Contents/Resources/ffmpeg"
+  else
+    codesign --force --sign - "$APP/Contents/Resources/ffmpeg"
+  fi
 fi
 codesign --force --sign "${IDENTITY:--}" --identifier dev.quicksnap.app "$APP"
 echo "Built $APP (signed: ${IDENTITY:-ad-hoc})"

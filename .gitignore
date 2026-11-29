@@ -15,5 +15,5 @@ dist/
 
 .DS_Store
 
-# Optional ffmpeg to bundle (see apps/macos/scripts/build.sh); never committed
-apps/macos/vendor/ffmpeg/
+# ffmpeg built by apps/macos/scripts/build-ffmpeg.sh for build.sh to bundle; never committed
+apps/macos/vendor/

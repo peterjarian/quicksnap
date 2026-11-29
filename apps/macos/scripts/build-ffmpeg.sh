@@ -42,6 +42,8 @@ AUDIO_FILTERS="
   volume afade acrossfade amix amerge pan atempo highpass lowpass silenceremove loudnorm"
 SOURCE_FILTERS="color nullsrc anullsrc"
 
+# $* is unquoted on purpose: each argument is a space-separated list of component names.
+# shellcheck disable=SC2048
 enable_list() { local kind=$1; shift; for c in $*; do printf -- "--enable-%s=%s " "$kind" "$c"; done; }
 
 # --- Source ---------------------------------------------------------------------------------------

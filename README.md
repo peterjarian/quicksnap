@@ -7,7 +7,7 @@
 <p align="center">Screenshots and screen recordings for macOS and Windows, edited with a sentence.</p>
 
 <p align="center">
-  <img src="./.github/readme/popup.png" width="520" alt="The QuickSnap popup after a screenshot" />
+  <img src="./.github/readme/popup.png" width="760" alt="The QuickSnap popup over a screenshot of a customer list, after blurring the email addresses" />
 </p>
 
 QuickSnap sits in your menu bar or system tray. Tap both ⌘ keys (both Ctrl keys on Windows) and you have a screenshot on your clipboard. Type what you want changed, and your own AI agent does it.

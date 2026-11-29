@@ -1,6 +1,10 @@
 name: Release
 
-# Ships QuickSnap.dmg (universal, Developer ID signed, notarized) as a GitHub Release.
+# Ships QuickSnap as a GitHub Release:
+#   QuickSnap.dmg                   macOS, universal, Developer ID signed and notarized
+#   QuickSnap-Setup-x64.exe         Windows installer (per user, no admin), and QuickSnap-x64.zip
+#   QuickSnap-Setup-arm64.exe       the same for Windows on Arm, and QuickSnap-arm64.zip
+#   SHA256SUMS                      checksums of all of the above
 #
 # - Stable: `pnpm release 0.2.0` (dispatches this workflow on main with channel=stable, which tags the
 #   commit), or push a `v0.2.0` tag yourself. The marketing site's Download button links to the
@@ -9,8 +13,9 @@ name: Release
 #   notarization into a *draft* release, to try the pipeline or a branch without shipping it. A
 #   draft has no tag until it's published, so delete previews instead of publishing them.
 #
-# Version: the tag (v0.2.0 -> 0.2.0) is stamped into Info.plist at build time; the one in the
-# Xcode project is only for local builds. CFBundleVersion is the commit count, so it only ever goes up.
+# Version: the tag (v0.2.0 -> 0.2.0) is stamped into Info.plist and quicksnap.exe at build time; the
+# ones in the Xcode project and quicksnap.csproj are only for local builds. CFBundleVersion is the
+# commit count, so it only ever goes up.
 #
 # One-time setup, repository secrets (Settings > Secrets and variables > Actions):
 #   CSC_LINK            base64 of a .p12 holding your "Developer ID Application" certificate + key
@@ -21,6 +26,7 @@ name: Release
 #   APPLE_API_KEY_ID    that key's ID
 #   APPLE_API_ISSUER    the issuer ID shown above the keys list
 # Stable releases fail without them; previews fall back to an ad hoc signed, unnotarized build.
+# The Windows builds aren't code signed yet, so SmartScreen warns about them on first run.
 
 on:
   push:
@@ -99,7 +105,7 @@ jobs:
           echo "Releasing $tag ($channel, build $build_number) from ${GITHUB_SHA:0:7}." >> "$GITHUB_STEP_SUMMARY"
 
   build:
-    name: Build, sign and notarize
+    name: macOS - build, sign and notarize
     needs: preflight
     runs-on: macos-26
     timeout-minutes: 60
@@ -208,17 +214,11 @@ jobs:
           trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
           apps/macos/scripts/notarize.sh apps/macos/build.noindex/QuickSnap.dmg
 
-      - name: Checksums
-        working-directory: apps/macos/build.noindex
-        run: shasum -a 256 QuickSnap.dmg | tee SHA256SUMS
-
       - name: Upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release
-          path: |
-            apps/macos/build.noindex/QuickSnap.dmg
-            apps/macos/build.noindex/SHA256SUMS
+          name: release-macos
+          path: apps/macos/build.noindex/QuickSnap.dmg
           if-no-files-found: error
           retention-days: 14
 
@@ -228,9 +228,81 @@ jobs:
           KEYCHAIN: ${{ steps.signing.outputs.keychain }}
         run: security delete-keychain "$KEYCHAIN" || true
 
+  windows:
+    name: Windows ${{ matrix.arch }} - build and package
+    needs: preflight
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      # get-ffmpeg.ps1 pins the download and its SHA-256, so its hash names the result.
+      - name: Cache ffmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/windows/vendor/ffmpeg/${{ matrix.arch }}
+          key: ffmpeg-windows-${{ matrix.arch }}-${{ hashFiles('apps/windows/scripts/get-ffmpeg.ps1') }}
+
+      - name: Get ffmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: apps/windows/scripts/get-ffmpeg.ps1 -Arch $env:ARCH
+
+      # The runner image usually has Inno Setup already.
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if ((Get-Command iscc.exe -ErrorAction SilentlyContinue) -or (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { exit 0 }
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't install Inno Setup." }
+
+      # An x64 runner builds both: .NET cross-compiles to arm64.
+      - name: Build app
+        shell: pwsh
+        run: apps/windows/scripts/build.ps1 -Arch $env:ARCH -Version $env:VERSION -RequireFFmpeg
+
+      - name: Check build
+        shell: pwsh
+        working-directory: apps/windows/build/QuickSnap
+        run: |
+          foreach ($file in "quicksnap.exe", "ffmpeg.exe", "acp-registry.json", "ProviderIcons/claude-acp.svg") {
+            if (-not (Test-Path $file)) { throw "Missing $file" }
+          }
+          $stamped = (Get-Item quicksnap.exe).VersionInfo.ProductVersion
+          if (-not $stamped.StartsWith($env:VERSION)) { throw "quicksnap.exe is version $stamped, not $env:VERSION" }
+
+      - name: Package
+        shell: pwsh
+        run: apps/windows/scripts/package.ps1 -Arch $env:ARCH -Version $env:VERSION
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: |
+            apps/windows/build/QuickSnap-Setup-${{ matrix.arch }}.exe
+            apps/windows/build/QuickSnap-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          retention-days: 14
+
   publish:
     name: Publish GitHub Release
-    needs: [preflight, build]
+    needs: [preflight, build, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -239,8 +311,13 @@ jobs:
       - name: Download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
+          pattern: release-*
           path: release
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: release
+        run: sha256sum -- * | tee SHA256SUMS
 
       - name: Create release
         shell: bash
@@ -261,5 +338,5 @@ jobs:
             # Drafts get no tag until published; previews are meant to be deleted, not published.
             args+=(--title "QuickSnap $VERSION preview $GITHUB_RUN_NUMBER" --draft --prerelease)
           fi
-          url="$(gh release create "$TAG" release/QuickSnap.dmg release/SHA256SUMS "${args[@]}")"
+          url="$(gh release create "$TAG" release/* "${args[@]}")"
           echo "Released [$TAG]($url)." | tee -a "$GITHUB_STEP_SUMMARY"

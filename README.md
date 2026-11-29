@@ -32,7 +32,9 @@ For AI edits, run `apps/macos/scripts/build-ffmpeg.sh` before building to bundle
 
 ### Windows
 
-The Windows version is new and still being tested. It needs Windows 10 (version 2004) or later, and the [.NET 10 SDK](https://dotnet.microsoft.com/download) to build it:
+The Windows version is new and still being tested. It needs Windows 10 (version 2004) or later. Download `QuickSnap-Setup-x64.exe` (or `-arm64` for Windows on Arm) from the [latest release](https://github.com/peterjarian/quicksnap/releases/latest). It isn't code signed yet, so SmartScreen asks you to confirm the first time (More info > Run anyway).
+
+To build it yourself you need the [.NET 10 SDK](https://dotnet.microsoft.com/download):
 
 ```powershell
 git clone https://github.com/peterjarian/quicksnap.git

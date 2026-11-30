@@ -501,7 +501,8 @@ static partial class ACPSession
         return ([], null, null);
     }
 
-    private static string ProbeDir()
+    /// Where the probe runs the agent (also where npm looks for a project .npmrc).
+    public static string ProbeDir()
     {
         var dir = Path.Combine(Path.GetTempPath(), "quicksnap", "acp-probe");
         Directory.CreateDirectory(dir);

@@ -9,11 +9,24 @@ struct NpxDownload: Sendable {
     /// `<npm cache>/_npx/<hash>`: where npx installs `spec`.
     let folder: URL
 
-    init(spec: String) {
+    init(spec: String, cache: URL) {
         self.spec = spec
         // npx names the folder after the first 16 hex digits of the spec's SHA-512.
         let hash = SHA512.hash(data: Data(spec.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16)
-        folder = Self.cacheDir.appendingPathComponent("_npx/\(hash)", isDirectory: true)
+        folder = cache.appendingPathComponent("_npx/\(hash)", isDirectory: true)
+    }
+
+    /// The download for `spec`, in the cache npm itself reports when started from `cwd` (the
+    /// folder the agent runs in), so `.npmrc` files and npm_config_* variables are honoured.
+    static func locate(spec: String, cwd: URL) async -> NpxDownload {
+        var cache: URL?
+        if let npm = AIEditor.which("npm"),
+           let r = try? await AIEditor.run(npm, ["config", "get", "cache"], stdin: nil, cwd: cwd, timeout: 15), r.status == 0,
+           let line = String(data: r.stdout, encoding: .utf8)?.split(whereSeparator: \.isNewline).last?.trimmingCharacters(in: .whitespaces),
+           line.hasPrefix("/") {
+            cache = URL(fileURLWithPath: line, isDirectory: true)
+        }
+        return NpxDownload(spec: spec, cache: cache ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".npm", isDirectory: true))
     }
 
     /// npx writes the folder's package.json last, once everything is in place.
@@ -21,11 +34,26 @@ struct NpxDownload: Sendable {
 
     /// A download that was cut off (window closed, timed out) leaves node_modules without a
     /// package.json, and npx then fails on it every time instead of downloading again.
-    /// Removes such a leftover so the next start begins fresh.
+    /// Removes such a leftover so the next start begins fresh, but never one that's still being
+    /// installed (from a terminal, say): npm holds `concurrency.lock` there and touches it every
+    /// second; older npm versions have no lock, so the folder must also have been quiet a while.
     func removeLeftover() {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: folder.path), !isComplete else { return }
+        guard fm.fileExists(atPath: folder.appendingPathComponent("node_modules").path), !isComplete else { return }
+        let quiet = Date().addingTimeInterval(-Self.quietTime)
+        var newest = Self.modified(folder)
+        if let items = fm.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            for case let url as URL in items { newest = max(newest, Self.modified(url)) }
+        }
+        guard newest < quiet else { return }
         try? fm.removeItem(at: folder)
+    }
+
+    /// npm calls its lock stale after a minute without a touch.
+    private static let quietTime: TimeInterval = 90
+
+    private static func modified(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
     }
 
     /// Bytes downloaded so far (unpacked, as npx writes them).
@@ -40,44 +68,32 @@ struct NpxDownload: Sendable {
         return total
     }
 
-    /// The package's unpacked size plus the platform package it pulls in for this Mac, from the
-    /// npm registry. nil when the registry can't be reached or doesn't say.
+    /// The package's unpacked size, plus the platform package it pulls in for this Mac and its
+    /// direct dependencies (at their latest version, close enough for a progress bar), from the
+    /// npm registry. nil when the registry can't be reached or doesn't say. Deeper dependencies
+    /// aren't counted, so the setup screen stops showing a total once the download passes it.
     func expectedBytes() async -> Int64? {
         guard let (name, version) = Self.split(spec), let doc = await Self.manifest(name, version) else { return nil }
-        guard var total = (doc["dist"] as? [String: Any])?["unpackedSize"] as? Int64 else { return nil }
+        guard let own = Self.size(doc) else { return nil }
         let optional = (doc["optionalDependencies"] as? [String: String]) ?? [:]
+        let regular = ((doc["dependencies"] as? [String: String]) ?? [:]).filter { optional[$0.key] == nil }
         let extras = await withTaskGroup(of: Int64.self) { group in
             for (dep, v) in optional where Self.isExact(v) {
                 group.addTask {
                     guard let d = await Self.manifest(dep, v), Self.fitsThisMac(d) else { return 0 }
-                    return (d["dist"] as? [String: Any])?["unpackedSize"] as? Int64 ?? 0
+                    return Self.size(d) ?? 0
                 }
+            }
+            for (dep, v) in regular {
+                group.addTask { await Self.manifest(dep, Self.isExact(v) ? v : "latest").flatMap(Self.size) ?? 0 }
             }
             return await group.reduce(0, +)
         }
-        total += extras
+        let total = own + extras
         return total > 0 ? total : nil
     }
 
     // MARK: Helpers
-
-    /// `npm_config_cache`, else `cache=` in ~/.npmrc, else npm's default ~/.npm.
-    private static var cacheDir: URL {
-        let env = ProcessInfo.processInfo.environment
-        if let c = env["npm_config_cache"] ?? env["NPM_CONFIG_CACHE"], !c.isEmpty {
-            return URL(fileURLWithPath: NSString(string: c).expandingTildeInPath, isDirectory: true)
-        }
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        if let rc = try? String(contentsOf: home.appendingPathComponent(".npmrc"), encoding: .utf8) {
-            for line in rc.split(whereSeparator: \.isNewline) {
-                let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                if parts.count == 2, parts[0] == "cache", !parts[1].isEmpty {
-                    return URL(fileURLWithPath: NSString(string: parts[1]).expandingTildeInPath, isDirectory: true)
-                }
-            }
-        }
-        return home.appendingPathComponent(".npm", isDirectory: true)
-    }
 
     /// "@scope/name@1.2.3" → ("@scope/name", "1.2.3"); no version means "latest".
     static func split(_ spec: String) -> (String, String)? {
@@ -87,6 +103,8 @@ struct NpxDownload: Sendable {
     }
 
     private static func isExact(_ v: String) -> Bool { v.first?.isNumber == true && !v.contains(where: { " ^~<>=|*x".contains($0) }) }
+
+    private static func size(_ doc: [String: Any]) -> Int64? { (doc["dist"] as? [String: Any])?["unpackedSize"] as? Int64 }
 
     private static func fitsThisMac(_ doc: [String: Any]) -> Bool {
         #if arch(arm64)

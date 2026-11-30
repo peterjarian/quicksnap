@@ -48,7 +48,12 @@ sealed class ProviderSetupModel
     /// npx downloading the agent on its first start: bytes so far, and the total when the
     /// registry says. null when nothing is being downloaded.
     public FetchProgress? Fetch { get; private set; }
-    public sealed record FetchProgress(long Done, long? Total);
+    public sealed record FetchProgress(long Done, long? Total)
+    {
+        /// The registry's total, while it still holds: it leaves out deeper dependencies, so
+        /// past it only the amount so far is shown.
+        public long? KnownTotal => Total is { } t && Done <= t ? t : null;
+    }
 
     private string query = "";
     public string Query
@@ -294,7 +299,8 @@ sealed class ProviderSetupModel
         double startTimeout = 240;
         if (agent.RunMethod is ACPAgent.Method.Npx npx)
         {
-            var download = new NpxDownload(npx.Package.Name);
+            var download = await NpxDownload.Locate(npx.Package.Name, ACPSession.ProbeDir());
+            if (!IsCurrent(a)) return;
             if (!await Task.Run(() => download.IsComplete, cancel))
             {
                 await Task.Run(download.RemoveLeftover, cancel);

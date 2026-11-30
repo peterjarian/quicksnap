@@ -52,7 +52,13 @@ final class ProviderSetupModel: ObservableObject {
     /// npx downloading the agent on its first start: bytes so far, and the total when the
     /// registry says. nil when nothing is being downloaded.
     @Published private(set) var fetch: Fetch?
-    struct Fetch: Equatable { var done: Int64; var total: Int64? }
+    struct Fetch: Equatable {
+        var done: Int64
+        var total: Int64?
+        /// The registry's total, while it still holds: it leaves out deeper dependencies, so
+        /// past it only the amount so far is shown.
+        var knownTotal: Int64? { total.flatMap { done <= $0 ? $0 : nil } }
+    }
     private var work: Task<Void, Never>?
 
     init(selection: AIProvider? = nil) {
@@ -229,7 +235,8 @@ final class ProviderSetupModel: ObservableObject {
         var watcher: Task<Void, Never>?
         var startTimeout: Double = 240
         if case .npx(let pkg) = agent.method {
-            let download = NpxDownload(spec: pkg.package)
+            let download = await NpxDownload.locate(spec: pkg.package, cwd: ACPSession.probeDirectory())
+            guard isCurrent else { return }
             if await Task.detached(operation: { !download.isComplete }).value {
                 await Task.detached { download.removeLeftover() }.value
                 guard isCurrent else { return }
@@ -588,7 +595,7 @@ private struct ProviderConnect: View {
 
     private static func fetchDetail(_ f: ProviderSetupModel.Fetch) -> String {
         let size = { (n: Int64) in ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
-        let amount = f.total.map { "\(size(min(f.done, $0))) of \(size($0))" } ?? "\(size(f.done)) so far"
+        let amount = f.knownTotal.map { "\(size(f.done)) of \(size($0))" } ?? "\(size(f.done)) so far"
         // The amount on a line of its own, so the card doesn't change height as the numbers grow.
         return "It runs with npx, which downloads it once, on the first start.\n\(amount)"
     }
@@ -610,8 +617,8 @@ private struct ProviderConnect: View {
             case .connecting where model.fetch != nil:
                 let f = model.fetch!
                 StatusRow(state: .working, title: "Downloading \(p.name)…", detail: Self.fetchDetail(f))
-                ProgressView(value: f.total.map { min(Double(f.done) / Double(max($0, 1)), 0.99) } ?? 0)
-                    .progressViewStyle(.linear).opacity(f.total == nil ? 0.4 : 1)
+                ProgressView(value: f.knownTotal.map { min(Double(f.done) / Double(max($0, 1)), 0.99) } ?? 0)
+                    .progressViewStyle(.linear).opacity(f.knownTotal == nil ? 0.4 : 1)
             case .idle, .connecting:
                 StatusRow(state: .working, title: "Connecting to \(p.name)…",
                           detail: (agent ?? model.effective?.acpAgent) != nil ? "Starting the agent and checking your sign-in." : "Checking the \(p.binaryName) CLI.")

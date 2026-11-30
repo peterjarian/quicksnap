@@ -332,7 +332,7 @@ sealed class SetupWindow : Window
         }
         // The card is rebuilt when what it says changes, not for every percent of a download.
         var key = model.CurrentPhase is ProviderSetupModel.Phase.Installing ? "installing"
-            : model.Fetch is { } fetching ? $"fetching|{fetching.Total != null}"
+            : model.Fetch is { } fetching ? $"fetching|{fetching.KnownTotal != null}"
             : $"{model.CurrentPhase}|{model.Effective}|{model.Models.Count}";
         if (key == shownStatus && model.CurrentPhase is ProviderSetupModel.Phase.Installing installing)
         {
@@ -354,12 +354,12 @@ sealed class SetupWindow : Window
     private TextBlock? fetchDetail;
 
     private static double FetchFraction(ProviderSetupModel.FetchProgress f) =>
-        f.Total is { } total ? Math.Min((double)f.Done / Math.Max(total, 1), 0.99) : 0;
+        f.KnownTotal is { } total ? Math.Min((double)f.Done / Math.Max(total, 1), 0.99) : 0;
 
     private static string FetchDetail(ProviderSetupModel.FetchProgress f)
     {
         static string Size(long n) => n >= 1_000_000_000 ? $"{n / 1e9:0.0} GB" : $"{n / 1e6:0.0} MB";
-        var amount = f.Total is { } total ? $"{Size(Math.Min(f.Done, total))} of {Size(total)}" : $"{Size(f.Done)} so far";
+        var amount = f.KnownTotal is { } total ? $"{Size(f.Done)} of {Size(total)}" : $"{Size(f.Done)} so far";
         // The amount on a line of its own, so the card doesn't change height as the numbers grow.
         return $"It runs with npx, which downloads it once, on the first start.\n{amount}";
     }
@@ -375,7 +375,7 @@ sealed class SetupWindow : Window
         {
             case ProviderSetupModel.Phase.Connecting when model.Fetch is { } fetch:
                 Add(StatusRow(StatusKind.Working, $"Downloading {p.Name}…", FetchDetail(fetch), t => fetchDetail = t));
-                progressBar = new ProgressBar { Minimum = 0, Maximum = 1, Height = 4, IsIndeterminate = fetch.Total == null, Value = FetchFraction(fetch) };
+                progressBar = new ProgressBar { Minimum = 0, Maximum = 1, Height = 4, IsIndeterminate = fetch.KnownTotal == null, Value = FetchFraction(fetch) };
                 Add(progressBar);
                 break;
 

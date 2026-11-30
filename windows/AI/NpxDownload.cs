@@ -16,12 +16,30 @@ sealed class NpxDownload
     /// `<npm cache>\_npx\<hash>`: where npx installs `Spec`.
     public string Folder { get; }
 
-    public NpxDownload(string spec)
+    public NpxDownload(string spec, string cache)
     {
         Spec = spec;
         // npx names the folder after the first 16 hex digits of the spec's SHA-512.
         var hash = Convert.ToHexStringLower(SHA512.HashData(Encoding.UTF8.GetBytes(spec)))[..16];
-        Folder = Path.Combine(CacheDir(), "_npx", hash);
+        Folder = Path.Combine(cache, "_npx", hash);
+    }
+
+    /// The download for `spec`, in the cache npm itself reports when started from `cwd` (the
+    /// folder the agent runs in), so .npmrc files and npm_config_* variables are honoured.
+    public static async Task<NpxDownload> Locate(string spec, string cwd)
+    {
+        string? cache = null;
+        try
+        {
+            if (Shell.Which("npm") is { } npm)
+            {
+                var r = await AIEditor.Run(npm, ["config", "get", "cache"], null, cwd, timeout: 15);
+                var line = r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault();
+                if (r.Status == 0 && line != null && Path.IsPathFullyQualified(line)) cache = line;
+            }
+        }
+        catch { }
+        return new NpxDownload(spec, cache ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "npm-cache"));
     }
 
     /// npx writes the folder's package.json last, once everything is in place.
@@ -29,11 +47,25 @@ sealed class NpxDownload
 
     /// A download that was cut off (window closed, timed out) leaves node_modules without a
     /// package.json, and npx then fails on it every time instead of downloading again.
-    /// Removes such a leftover so the next start begins fresh.
+    /// Removes such a leftover so the next start begins fresh, but never one that's still being
+    /// installed (from a terminal, say): npm holds `concurrency.lock` there and touches it every
+    /// second; older npm versions have no lock, so the folder must also have been quiet a while.
     public void RemoveLeftover()
     {
-        try { if (Directory.Exists(Folder) && !IsComplete) Directory.Delete(Folder, recursive: true); } catch { }
+        try
+        {
+            if (!Directory.Exists(Path.Combine(Folder, "node_modules")) || IsComplete) return;
+            var root = new DirectoryInfo(Folder);
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+            var newest = root.EnumerateFileSystemInfos("*", options).Select(i => i.LastWriteTimeUtc).Append(root.LastWriteTimeUtc).Max();
+            if (DateTime.UtcNow - newest < QuietTime) return;
+            Directory.Delete(Folder, recursive: true);
+        }
+        catch { }
     }
+
+    /// npm calls its lock stale after a minute without a touch.
+    private static readonly TimeSpan QuietTime = TimeSpan.FromSeconds(90);
 
     /// Bytes downloaded so far (unpacked, as npx writes them).
     public long BytesOnDisk()
@@ -67,39 +99,28 @@ sealed class NpxDownload
         catch { return f.Length; }
     }
 
-    /// The package's unpacked size plus the platform package it pulls in for this PC, from the
-    /// npm registry. null when the registry can't be reached or doesn't say.
+    /// The package's unpacked size, plus the platform package it pulls in for this PC and its
+    /// direct dependencies (at their latest version, close enough for a progress bar), from the
+    /// npm registry. null when the registry can't be reached or doesn't say. Deeper dependencies
+    /// aren't counted, so the setup screen stops showing a total once the download passes it.
     public async Task<long?> ExpectedBytes(CancellationToken cancel)
     {
         if (Split(Spec) is not { } spec || await Manifest(spec.Name, spec.Version, cancel) is not { } doc) return null;
         if (Size(doc) is not { } total) return null;
         var optional = doc["optionalDependencies"].Obj() ?? new JsonObject();
-        var extras = await Task.WhenAll(optional
+        var regular = (doc["dependencies"].Obj() ?? new JsonObject()).Where(kv => !optional.ContainsKey(kv.Key));
+        var platform = optional
             .Select(kv => (Name: kv.Key, Version: kv.Value.Str()))
             .Where(d => d.Version is { } v && IsExact(v))
-            .Select(async d => await Manifest(d.Name, d.Version!, cancel) is { } m && FitsThisPC(m) ? Size(m) ?? 0 : 0));
-        total += extras.Sum();
+            .Select(async d => await Manifest(d.Name, d.Version!, cancel) is { } m && FitsThisPC(m) ? Size(m) ?? 0 : 0);
+        var direct = regular
+            .Select(kv => (Name: kv.Key, Version: kv.Value.Str() is { } v && IsExact(v) ? v : "latest"))
+            .Select(async d => await Manifest(d.Name, d.Version, cancel) is { } m ? Size(m) ?? 0 : 0);
+        total += (await Task.WhenAll(platform.Concat(direct))).Sum();
         return total > 0 ? total : null;
     }
 
     // Helpers
-
-    /// `npm_config_cache`, else `cache=` in ~\.npmrc, else npm's default %LocalAppData%\npm-cache.
-    private static string CacheDir()
-    {
-        if (Environment.GetEnvironmentVariable("npm_config_cache") is { Length: > 0 } c) return Shell.Expand(c);
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        try
-        {
-            foreach (var line in File.ReadLines(Path.Combine(home, ".npmrc")))
-            {
-                var parts = line.Split('=', 2, StringSplitOptions.TrimEntries);
-                if (parts.Length == 2 && parts[0] == "cache" && parts[1].Length > 0) return Shell.Expand(parts[1]);
-            }
-        }
-        catch { }
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "npm-cache");
-    }
 
     /// "@scope/name@1.2.3" → ("@scope/name", "1.2.3"); no version means "latest".
     public static (string Name, string Version)? Split(string spec)

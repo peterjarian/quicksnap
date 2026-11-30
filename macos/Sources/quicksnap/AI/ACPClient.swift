@@ -487,11 +487,17 @@ enum ACPSession {
         return ModelOption(id: v, name: d["name"] as? String ?? v)
     }
 
+    /// Where the probe runs the agent (also where npm looks for a project .npmrc).
+    static func probeDirectory() -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap/acp-probe", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     /// Starts the agent and opens a throwaway session, to tell whether it's installed and signed in.
     /// `startTimeout`: how long the agent may take to answer at all (longer while npx downloads it).
     static func probe(_ agent: ACPAgent, startTimeout: Double = 240) async -> Probe {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap/acp-probe", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = probeDirectory()
         let conn: ACPConnection
         do { conn = try ACPConnection(try ACPInstaller.launch(for: agent), cwd: dir) } catch {
             return .failed(error.localizedDescription)

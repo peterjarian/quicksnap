@@ -55,8 +55,13 @@ struct NpxDownload: Sendable {
             guard isLeftover else { return }
             let lock = folder.appendingPathComponent("concurrency.lock", isDirectory: true)
             if fm.fileExists(atPath: lock.path) {
-                let age = Date().timeIntervalSince((try? lock.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
-                guard abandoned || age > Self.staleLock else { return }
+                func age() -> TimeInterval {
+                    Date().timeIntervalSince((try? lock.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+                }
+                // A live npm touches its lock every second. One QuickSnap saw exit leaves it
+                // untouched: give that a few seconds to show (npm rounds the time to seconds).
+                if abandoned, age() < Self.untouched { Thread.sleep(forTimeInterval: Self.untouched - age()) }
+                guard age() > Self.staleLock || (abandoned && age() >= Self.untouched) else { return }
                 try? fm.removeItem(at: lock)
             }
             guard (try? fm.createDirectory(at: lock, withIntermediateDirectories: false)) != nil else { return }
@@ -70,6 +75,8 @@ struct NpxDownload: Sendable {
 
     /// npm treats its lock as stale after a minute without a touch; a little more to be safe.
     private static let staleLock: TimeInterval = 90
+    /// Long enough without a touch to tell a lock nobody holds from one npm keeps touching.
+    private static let untouched: TimeInterval = 3.5
 
     /// Bytes downloaded so far (unpacked, as npx writes them).
     func bytesOnDisk() -> Int64 {
@@ -117,7 +124,10 @@ struct NpxDownload: Sendable {
         return name.isEmpty || version.isEmpty ? nil : (name, version)
     }
 
-    private static func isExact(_ v: String) -> Bool { v.first?.isNumber == true && !v.contains(where: { " ^~<>=|*x".contains($0) }) }
+    /// A full version (1.2.3, 1.2.3-beta.1+build), not a range like 1.2 or ^1.2.3.
+    private static func isExact(_ v: String) -> Bool {
+        v.range(of: #"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$"#, options: .regularExpression) != nil
+    }
 
     private static func size(_ doc: [String: Any]) -> Int64? { (doc["dist"] as? [String: Any])?["unpackedSize"] as? Int64 }
 

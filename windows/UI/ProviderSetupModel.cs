@@ -300,6 +300,7 @@ sealed class ProviderSetupModel
         if (agent.RunMethod is ACPAgent.Method.Npx npx)
         {
             var download = NpxDownload.For(npx.Package);
+            if (!download.IsPinned) startTimeout = 1800; // may be fetching an update
             if (!await Task.Run(() => download.IsComplete, cancel))
             {
                 await Task.Run(download.RemoveLeftover, cancel);

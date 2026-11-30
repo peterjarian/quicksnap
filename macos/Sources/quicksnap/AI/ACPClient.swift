@@ -273,7 +273,11 @@ final class ACPConnection: @unchecked Sendable {
         env["PATH"] = AIEditor.loginPATH
         env.removeValue(forKey: "CLAUDECODE")
         env.removeValue(forKey: "CLAUDE_CODE_ENTRYPOINT")
-        for (k, v) in launch.env { env[k] = v }
+        for (k, v) in launch.env {
+            // One spelling only: npm reads npm_config_* in any case, and two would conflict.
+            for other in env.keys where other != k && other.caseInsensitiveCompare(k) == .orderedSame { env[other] = nil }
+            env[k] = v
+        }
         process.environment = env
         process.standardInput = input
         process.standardOutput = output
@@ -564,7 +568,8 @@ enum ACPSession {
                     && !risky.contains(k) && !k.hasPrefix("DYLD_") && !k.hasPrefix("LD_")
             }
             .sorted { $0.key < $1.key }
-            .map { "export \($0.key)=\(q($0.value))" }
+            // One spelling only: npm reads npm_config_* in any case, and two would conflict.
+            .map { "unset \($0.key.uppercased()) \($0.key.lowercased()); export \($0.key)=\(q($0.value))" }
         let command = ([launch.executable] + launch.args + args).map(q).joined(separator: " ")
         let banner = "Signing in to \(title) for QuickSnap. When it's done, return to QuickSnap and press Check Again."
         let script = """

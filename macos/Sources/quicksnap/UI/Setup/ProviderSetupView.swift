@@ -236,6 +236,7 @@ final class ProviderSetupModel: ObservableObject {
         var startTimeout: Double = 240
         if case .npx(let pkg) = agent.method {
             let download = NpxDownload(pkg)
+            if !download.isPinned { startTimeout = 1800 } // may be fetching an update
             if await Task.detached(operation: { !download.isComplete }).value {
                 await Task.detached { download.removeLeftover() }.value
                 guard isCurrent else { return }

@@ -39,6 +39,10 @@ sealed class NpxDownload
             : new NpxDownload(package.Name, ACPInstaller.NpmCache, owned: true);
     }
 
+    /// A spec with an exact version: once installed, npx starts it without downloading. Others
+    /// (`@latest`, ranges) can download an update into the same folder at any start.
+    public bool IsPinned => Split(Spec) is { } s && IsExact(s.Version);
+
     /// npx writes the folder's package.json last, once everything is in place.
     public bool IsComplete => File.Exists(Path.Combine(Folder, "package.json"));
 
@@ -48,32 +52,43 @@ sealed class NpxDownload
     /// package.json, and npx then fails on it every time instead of downloading again.
     /// Empties such a leftover so the next start begins fresh. Only in QuickSnap's own cache,
     /// where only QuickSnap's npx runs, and only while none of those is using this folder
-    /// (`NpxActivity`): a `concurrency.lock` there was then left by an npx that was killed.
-    /// It's done under that lock (npm 11 creates it atomically), so an npx started meanwhile
-    /// waits rather than losing files.
+    /// (`NpxActivity`, which also keeps new ones from starting until it's done).
+    ///
+    /// npm 11 also holds `concurrency.lock` there while it installs. A lock is only taken over
+    /// once it's stale, or when this QuickSnap saw its own npx for the folder exit: an npx that
+    /// outlived a QuickSnap crash keeps its install.
     public void RemoveLeftover()
     {
-        try
+        if (!Owned) return;
+        NpxActivity.WhileIdle(Folder, abandoned =>
         {
-            if (!Owned || !IsLeftover || NpxActivity.IsActive(Folder)) return;
-            var lockPath = Path.Combine(Folder, "concurrency.lock");
-            if (Directory.Exists(lockPath)) Directory.Delete(lockPath, recursive: true);
-            // Like npm's mkdir: fails if someone else just took it.
-            if (!CreateDirectoryW(lockPath, IntPtr.Zero)) return;
             try
             {
-                // Checked again under the lock: an npx may have started or finished just before.
-                if (!IsLeftover || NpxActivity.IsActive(Folder)) return;
-                // Empties the folder and keeps it: npx installs into an empty folder like a new one.
-                var root = new DirectoryInfo(Folder);
-                foreach (var dir in root.EnumerateDirectories().Where(d => !d.Name.Equals("concurrency.lock", StringComparison.OrdinalIgnoreCase)))
-                    dir.Delete(recursive: true);
-                foreach (var file in root.EnumerateFiles()) file.Delete();
+                if (!IsLeftover) return;
+                var lockPath = Path.Combine(Folder, "concurrency.lock");
+                if (Directory.Exists(lockPath))
+                {
+                    if (!abandoned && DateTime.UtcNow - Directory.GetLastWriteTimeUtc(lockPath) < StaleLock) return;
+                    Directory.Delete(lockPath, recursive: true);
+                }
+                // Like npm's mkdir: fails if someone else just took it.
+                if (!CreateDirectoryW(lockPath, IntPtr.Zero)) return;
+                try
+                {
+                    // Empties the folder and keeps it: npx installs into an empty folder like a new one.
+                    var root = new DirectoryInfo(Folder);
+                    foreach (var dir in root.EnumerateDirectories().Where(d => !d.Name.Equals("concurrency.lock", StringComparison.OrdinalIgnoreCase)))
+                        dir.Delete(recursive: true);
+                    foreach (var file in root.EnumerateFiles()) file.Delete();
+                }
+                finally { Directory.Delete(lockPath); }
             }
-            finally { Directory.Delete(lockPath); }
-        }
-        catch { }
+            catch { }
+        });
     }
+
+    /// npm treats its lock as stale after a minute without a touch; a little more to be safe.
+    private static readonly TimeSpan StaleLock = TimeSpan.FromSeconds(90);
 
     /// Unlike Directory.CreateDirectory, fails when the folder already exists.
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -174,21 +189,42 @@ sealed class NpxDownload
     }
 }
 
-/// The npx agents QuickSnap is running right now, by install folder (setup, AI edits).
+/// The npx agents QuickSnap is running right now, by install folder (setup, AI edits), and the
+/// folders whose npx QuickSnap saw exit since it started.
 static class NpxActivity
 {
+    private static readonly Lock Gate = new();
     private static readonly Dictionary<string, int> Running = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> Exited = new(StringComparer.OrdinalIgnoreCase);
 
-    public static void Begin(string folder) { lock (Running) Running[folder] = Running.GetValueOrDefault(folder) + 1; }
-
-    public static void End(string folder)
+    /// Waits while setup clears the folder, so an npx never starts on a half-deleted one.
+    public static void Begin(string folder)
     {
-        lock (Running)
+        lock (Gate)
         {
-            if (Running.GetValueOrDefault(folder) > 1) Running[folder]--;
-            else Running.Remove(folder);
+            Running[folder] = Running.GetValueOrDefault(folder) + 1;
+            Exited.Remove(folder);
         }
     }
 
-    public static bool IsActive(string folder) { lock (Running) return Running.ContainsKey(folder); }
+    public static void End(string folder)
+    {
+        lock (Gate)
+        {
+            if (Running.GetValueOrDefault(folder) > 1) { Running[folder]--; return; }
+            Running.Remove(folder);
+            Exited.Add(folder);
+        }
+    }
+
+    /// Runs `body` if no QuickSnap npx uses `folder`, with new ones held off until it returns.
+    /// `abandoned`: QuickSnap's last npx there has exited, so whatever lock it held is stale.
+    public static void WhileIdle(string folder, Action<bool> body)
+    {
+        lock (Gate)
+        {
+            if (Running.ContainsKey(folder)) return;
+            body(Exited.Contains(folder));
+        }
+    }
 }

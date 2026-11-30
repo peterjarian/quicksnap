@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// What npx does on an agent's first start: it downloads the package into its own cache
 /// (`<npm cache>/_npx/<hash>`) before the agent can answer. Copilot alone is over 200 MB, so
@@ -38,40 +39,23 @@ struct NpxDownload: Sendable {
     /// A download that was cut off (window closed, timed out) leaves node_modules without a
     /// package.json, and npx then fails on it every time instead of downloading again.
     /// Empties such a leftover so the next start begins fresh. Only in QuickSnap's own cache,
-    /// and only under npm's lock (`concurrency.lock`, a folder npm creates atomically and touches
-    /// every second while it installs), so an npx QuickSnap started elsewhere (an AI edit) is
-    /// never cut short: a live lock means leave it alone.
+    /// where only QuickSnap's npx runs, and only while none of those is using this folder
+    /// (`NpxActivity`): a `concurrency.lock` there was then left by an npx that was killed.
+    /// It's done under that lock (npm 11 creates it atomically), so an npx started meanwhile
+    /// waits rather than losing files.
     func removeLeftover() {
         let fm = FileManager.default
-        guard owned, isLeftover else { return }
+        guard owned, isLeftover, !NpxActivity.isActive(folder.path) else { return }
         let lock = folder.appendingPathComponent("concurrency.lock", isDirectory: true)
-        if fm.fileExists(atPath: lock.path) {
-            // Left by an npx that was killed: taken over the way npm does, once it's stale.
-            guard Self.modified(lock) < Date().addingTimeInterval(-Self.staleLock) else { return }
-            try? fm.removeItem(at: lock)
-        }
+        try? fm.removeItem(at: lock)
         guard (try? fm.createDirectory(at: lock, withIntermediateDirectories: false)) != nil else { return }
         defer { try? fm.removeItem(at: lock) }
-        // Checked again under the lock: it may have been finished just before.
-        guard isLeftover else { return }
+        // Checked again under the lock: an npx may have started or finished just before.
+        guard isLeftover, !NpxActivity.isActive(folder.path) else { return }
         // Empties the folder and keeps it: npx installs into an empty folder like a new one.
         for item in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where item.lastPathComponent != lock.lastPathComponent {
             try? fm.removeItem(at: item)
         }
-    }
-
-    /// After setup stopped an unfinished download: npm only releases its lock when it exits
-    /// normally, and a lock left behind would make the next try wait for it to go stale.
-    func releaseLock() {
-        guard owned, !isComplete else { return }
-        try? FileManager.default.removeItem(at: folder.appendingPathComponent("concurrency.lock", isDirectory: true))
-    }
-
-    /// npm treats its lock as stale after a minute without a touch; a little more to be safe.
-    private static let staleLock: TimeInterval = 90
-
-    private static func modified(_ url: URL) -> Date {
-        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
     }
 
     /// Bytes downloaded so far (unpacked, as npx writes them).
@@ -147,4 +131,13 @@ struct NpxDownload: Sendable {
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
+}
+
+/// The npx agents QuickSnap is running right now, by install folder (setup, AI edits).
+enum NpxActivity {
+    private static let running = OSAllocatedUnfairLock(initialState: [String: Int]())
+
+    static func begin(_ folder: String) { running.withLock { $0[folder, default: 0] += 1 } }
+    static func end(_ folder: String) { running.withLock { $0[folder] = ($0[folder] ?? 1) > 1 ? $0[folder]! - 1 : nil } }
+    static func isActive(_ folder: String) -> Bool { running.withLock { $0[folder] != nil } }
 }

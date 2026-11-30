@@ -47,27 +47,23 @@ sealed class NpxDownload
     /// A download that was cut off (window closed, timed out) leaves node_modules without a
     /// package.json, and npx then fails on it every time instead of downloading again.
     /// Empties such a leftover so the next start begins fresh. Only in QuickSnap's own cache,
-    /// and only under npm's lock (`concurrency.lock`, a folder npm creates atomically and touches
-    /// every second while it installs), so an npx QuickSnap started elsewhere (an AI edit) is
-    /// never cut short: a live lock means leave it alone.
+    /// where only QuickSnap's npx runs, and only while none of those is using this folder
+    /// (`NpxActivity`): a `concurrency.lock` there was then left by an npx that was killed.
+    /// It's done under that lock (npm 11 creates it atomically), so an npx started meanwhile
+    /// waits rather than losing files.
     public void RemoveLeftover()
     {
         try
         {
-            if (!Owned || !IsLeftover) return;
+            if (!Owned || !IsLeftover || NpxActivity.IsActive(Folder)) return;
             var lockPath = Path.Combine(Folder, "concurrency.lock");
-            if (Directory.Exists(lockPath))
-            {
-                // Left by an npx that was killed: taken over the way npm does, once it's stale.
-                if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(lockPath) < StaleLock) return;
-                Directory.Delete(lockPath, recursive: true);
-            }
+            if (Directory.Exists(lockPath)) Directory.Delete(lockPath, recursive: true);
             // Like npm's mkdir: fails if someone else just took it.
             if (!CreateDirectoryW(lockPath, IntPtr.Zero)) return;
             try
             {
-                // Checked again under the lock: it may have been finished just before.
-                if (!IsLeftover) return;
+                // Checked again under the lock: an npx may have started or finished just before.
+                if (!IsLeftover || NpxActivity.IsActive(Folder)) return;
                 // Empties the folder and keeps it: npx installs into an empty folder like a new one.
                 var root = new DirectoryInfo(Folder);
                 foreach (var dir in root.EnumerateDirectories().Where(d => !d.Name.Equals("concurrency.lock", StringComparison.OrdinalIgnoreCase)))
@@ -79,20 +75,10 @@ sealed class NpxDownload
         catch { }
     }
 
-    /// After setup stopped an unfinished download: npm only releases its lock when it exits
-    /// normally (not when its process tree is killed), and a lock left behind would make the
-    /// next try wait for it to go stale.
-    public void ReleaseLock()
-    {
-        try { if (Owned && !IsComplete) Directory.Delete(Path.Combine(Folder, "concurrency.lock"), recursive: true); } catch { }
-    }
-
     /// Unlike Directory.CreateDirectory, fails when the folder already exists.
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CreateDirectoryW(string path, IntPtr securityAttributes);
 
-    /// npm treats its lock as stale after a minute without a touch; a little more to be safe.
-    private static readonly TimeSpan StaleLock = TimeSpan.FromSeconds(90);
 
     /// Bytes downloaded so far (unpacked, as npx writes them).
     public long BytesOnDisk()
@@ -186,4 +172,23 @@ sealed class NpxDownload
         }
         catch { return null; }
     }
+}
+
+/// The npx agents QuickSnap is running right now, by install folder (setup, AI edits).
+static class NpxActivity
+{
+    private static readonly Dictionary<string, int> Running = new(StringComparer.OrdinalIgnoreCase);
+
+    public static void Begin(string folder) { lock (Running) Running[folder] = Running.GetValueOrDefault(folder) + 1; }
+
+    public static void End(string folder)
+    {
+        lock (Running)
+        {
+            if (Running.GetValueOrDefault(folder) > 1) Running[folder]--;
+            else Running.Remove(folder);
+        }
+    }
+
+    public static bool IsActive(string folder) { lock (Running) return Running.ContainsKey(folder); }
 }

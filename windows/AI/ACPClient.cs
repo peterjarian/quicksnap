@@ -15,7 +15,9 @@ namespace QuickSnap;
 /// The command that starts an ACP agent (it then speaks JSON-RPC over stdio).
 /// `Version`: the installed version, for binary agents (may be older than the registry's).
 /// `Root`: the install folder a downloaded agent has to stay inside, launchers included.
-sealed record ACPLaunch(string Executable, IReadOnlyList<string> Args, IReadOnlyDictionary<string, string> Env, string? Version = null, string? Root = null);
+/// `NpxFolder`: for an npx agent in QuickSnap's own cache, the folder npx installs it in. While
+/// this launch runs, setup leaves that folder alone (`NpxActivity`).
+sealed record ACPLaunch(string Executable, IReadOnlyList<string> Args, IReadOnlyDictionary<string, string> Env, string? Version = null, string? Root = null, string? NpxFolder = null);
 
 // MARK: Installing and launching registry agents
 
@@ -102,9 +104,11 @@ static class ACPInstaller
                 var npx = Shell.Which("npx") ?? throw new AIError(AIError.Kind.CliNotFound, AIProvider.Acp(a.Id));
                 // A cache of QuickSnap's own (unless the agent picks one): nothing else installs
                 // there, so setup can safely clear a download that was cut off.
-                var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["npm_config_cache"] = NpmCache };
-                foreach (var (k, v) in n.Package.Env ?? []) env[k] = v;
-                return new ACPLaunch(npx, ["-y", n.Package.Name, .. n.Package.Args ?? []], env);
+                var download = NpxDownload.For(n.Package);
+                var env = new Dictionary<string, string>(n.Package.Env ?? [], StringComparer.OrdinalIgnoreCase);
+                if (download.Owned) env["npm_config_cache"] = NpmCache;
+                return new ACPLaunch(npx, ["-y", n.Package.Name, .. n.Package.Args ?? []], env,
+                                     NpxFolder: download.Owned ? download.Folder : null);
             case ACPAgent.Method.Uvx u:
                 var uvx = Shell.Which("uvx") ?? throw new AIError(AIError.Kind.CliNotFound, AIProvider.Acp(a.Id));
                 return new ACPLaunch(uvx, [u.Package.Name, .. u.Package.Args ?? []], u.Package.Env ?? []);
@@ -253,6 +257,7 @@ sealed class ACPConnection : IDisposable
 
     public ACPConnection(ACPLaunch launch, string cwd)
     {
+        if (launch.NpxFolder is { } npxFolder) NpxActivity.Begin(npxFolder);
         try
         {
             var info = Shell.StartInfo(launch.Executable, launch.Args, cwd, launch.Root);
@@ -262,7 +267,17 @@ sealed class ACPConnection : IDisposable
         }
         catch (Exception e)
         {
+            if (launch.NpxFolder is { } f) NpxActivity.End(f);
             throw AIError.Failed($"Couldn't start {launch.Executable}: {e.Message}");
+        }
+        if (launch.NpxFolder is { } folder)
+        {
+            var started = process;
+            _ = Task.Run(async () =>
+            {
+                try { await started.WaitForExitAsync(); } catch { }
+                finally { NpxActivity.End(folder); }
+            });
         }
         _ = Task.Run(ReadLoop);
         _ = Task.Run(ErrorLoop);

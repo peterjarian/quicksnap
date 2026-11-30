@@ -9,6 +9,9 @@ struct ACPLaunch {
     var env: [String: String]
     /// The installed version, for binary agents (may be older than the registry's).
     var version: String?
+    /// For an npx agent in QuickSnap's own cache: the folder npx installs it in. While this
+    /// launch runs, setup leaves that folder alone (`NpxActivity`).
+    var npxFolder: String?
 }
 
 // MARK: Installing and launching registry agents
@@ -90,8 +93,11 @@ enum ACPInstaller {
             guard let npx = AIEditor.which("npx") else { throw AIEditor.AIError.cliNotFound(.acp(a.id)) }
             // A cache of QuickSnap's own (unless the agent picks one): nothing else installs
             // there, so setup can safely clear a download that was cut off.
-            let env = ["npm_config_cache": npmCache.path].merging(p.env ?? [:]) { _, theirs in theirs }
-            return ACPLaunch(executable: npx, args: ["-y", p.package] + (p.args ?? []), env: env)
+            let download = NpxDownload(p)
+            var env = p.env ?? [:]
+            if download.owned { env["npm_config_cache"] = npmCache.path }
+            return ACPLaunch(executable: npx, args: ["-y", p.package] + (p.args ?? []), env: env,
+                             npxFolder: download.owned ? download.folder.path : nil)
         case .uvx(let p):
             guard let uvx = AIEditor.which("uvx") else { throw AIEditor.AIError.cliNotFound(.acp(a.id)) }
             return ACPLaunch(executable: uvx, args: [p.package] + (p.args ?? []), env: p.env ?? [:])
@@ -282,7 +288,9 @@ final class ACPConnection: @unchecked Sendable {
                 if self.stderrTail.count > 8192 { self.stderrTail = self.stderrTail.suffix(4096) }
             }
         }
+        let npxFolder = launch.npxFolder
         process.terminationHandler = { [weak self] p in
+            if let npxFolder { NpxActivity.end(npxFolder) }
             // Handle replies it wrote just before exiting, then fail whatever is still waiting.
             guard let self else { return }
             let out = self.output.fileHandleForReading
@@ -290,7 +298,9 @@ final class ACPConnection: @unchecked Sendable {
             if let rest = try? out.readToEnd(), !rest.isEmpty { self.received(rest) }
             self.shutDown("exited (code \(p.terminationStatus))")
         }
+        if let npxFolder { NpxActivity.begin(npxFolder) }
         do { try process.run() } catch {
+            if let npxFolder { NpxActivity.end(npxFolder) }
             throw AIEditor.AIError.failed("Couldn't start \(launch.executable): \(error.localizedDescription)")
         }
     }

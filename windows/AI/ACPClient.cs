@@ -509,7 +509,8 @@ static partial class ACPSession
     }
 
     /// Starts the agent and opens a throwaway session, to tell whether it's installed and signed in.
-    public static async Task<ProbeResult> Probe(ACPAgent agent, CancellationToken cancel)
+    /// `startTimeout`: how long the agent may take to answer at all (longer while npx downloads it).
+    public static async Task<ProbeResult> Probe(ACPAgent agent, CancellationToken cancel, double startTimeout = 240)
     {
         var dir = ProbeDir();
         ACPConnection conn;
@@ -520,7 +521,7 @@ static partial class ACPSession
             try
             {
                 // Generous: npx/uvx may download the package on first run.
-                var initResult = await conn.Request("initialize", InitializeParams(), 240, cancel);
+                var initResult = await conn.Request("initialize", InitializeParams(), startTimeout, cancel);
                 var version = initResult["agentInfo"].Obj()?["version"].Str();
                 var auth = AuthMethods(initResult);
                 try

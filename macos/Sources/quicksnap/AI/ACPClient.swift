@@ -488,7 +488,8 @@ enum ACPSession {
     }
 
     /// Starts the agent and opens a throwaway session, to tell whether it's installed and signed in.
-    static func probe(_ agent: ACPAgent) async -> Probe {
+    /// `startTimeout`: how long the agent may take to answer at all (longer while npx downloads it).
+    static func probe(_ agent: ACPAgent, startTimeout: Double = 240) async -> Probe {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap/acp-probe", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let conn: ACPConnection
@@ -498,7 +499,7 @@ enum ACPSession {
         defer { conn.close() }
         do {
             // Generous: npx/uvx may download the package on first run.
-            let initResult = try await conn.request("initialize", initializeParams(), timeout: 240)
+            let initResult = try await conn.request("initialize", initializeParams(), timeout: startTimeout)
             let version = (initResult["agentInfo"] as? [String: Any])?["version"] as? String
             let auth = authMethods(initResult)
             do {

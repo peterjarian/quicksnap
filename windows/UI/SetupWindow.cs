@@ -331,10 +331,18 @@ sealed class SetupWindow : Window
                 : ProviderSetupModel.BuiltInDescription(p));
         }
         // The card is rebuilt when what it says changes, not for every percent of a download.
-        var key = model.CurrentPhase is ProviderSetupModel.Phase.Installing ? "installing" : $"{model.CurrentPhase}|{model.Effective}|{model.Models.Count}";
+        var key = model.CurrentPhase is ProviderSetupModel.Phase.Installing ? "installing"
+            : model.Fetch is { } fetching ? $"fetching|{fetching.Total != null}"
+            : $"{model.CurrentPhase}|{model.Effective}|{model.Models.Count}";
         if (key == shownStatus && model.CurrentPhase is ProviderSetupModel.Phase.Installing installing)
         {
             if (progressBar != null && installing.Fraction is { } f) { progressBar.IsIndeterminate = false; progressBar.Value = f; }
+            return;
+        }
+        if (key == shownStatus && model.Fetch is { } fetch)
+        {
+            if (progressBar != null) progressBar.Value = FetchFraction(fetch);
+            if (fetchDetail != null) fetchDetail.Text = FetchDetail(fetch);
             return;
         }
         if (key == shownStatus) return;
@@ -343,6 +351,17 @@ sealed class SetupWindow : Window
     }
 
     private ProgressBar? progressBar;
+    private TextBlock? fetchDetail;
+
+    private static double FetchFraction(ProviderSetupModel.FetchProgress f) =>
+        f.Total is { } total ? Math.Min((double)f.Done / Math.Max(total, 1), 0.99) : 0;
+
+    private static string FetchDetail(ProviderSetupModel.FetchProgress f)
+    {
+        static string Size(long n) => n >= 1_000_000_000 ? $"{n / 1e9:0.0} GB" : $"{n / 1e6:0.0} MB";
+        var amount = f.Total is { } total ? $"{Size(Math.Min(f.Done, total))} of {Size(total)}" : $"{Size(f.Done)} so far";
+        return $"It runs with npx, which downloads it once, on the first start. {amount}.";
+    }
 
     private UIElement StatusCard(AIProvider p)
     {
@@ -353,11 +372,15 @@ sealed class SetupWindow : Window
 
         switch (model.CurrentPhase)
         {
+            case ProviderSetupModel.Phase.Connecting when model.Fetch is { } fetch:
+                Add(StatusRow(StatusKind.Working, $"Downloading {p.Name}…", FetchDetail(fetch), t => fetchDetail = t));
+                progressBar = new ProgressBar { Minimum = 0, Maximum = 1, Height = 4, IsIndeterminate = fetch.Total == null, Value = FetchFraction(fetch) };
+                Add(progressBar);
+                break;
+
             case ProviderSetupModel.Phase.Idle or ProviderSetupModel.Phase.Connecting:
                 var running = agent ?? model.Effective?.AcpAgent;
-                var detail = running == null ? $"Checking the {p.BinaryName} CLI."
-                    : ACPInstaller.Runner(running) is { } tool ? $"The first start can take a minute while {tool} fetches it."
-                    : "Starting the agent and checking your sign-in.";
+                var detail = running == null ? $"Checking the {p.BinaryName} CLI." : "Starting the agent and checking your sign-in.";
                 Add(StatusRow(StatusKind.Working, $"Connecting to {p.Name}…", detail));
                 break;
 
@@ -454,7 +477,8 @@ sealed class SetupWindow : Window
 
     private enum StatusKind { Working, Done, Attention, Failed }
 
-    private static UIElement StatusRow(StatusKind kind, string title, string detail)
+    /// `detailText`: hands over the detail line, for a card that updates it in place.
+    private static UIElement StatusRow(StatusKind kind, string title, string detail, Action<TextBlock>? detailText = null)
     {
         FrameworkElement icon = kind switch
         {
@@ -467,7 +491,7 @@ sealed class SetupWindow : Window
         icon.Margin = new Thickness(0, 2, 0, 0);
         return Bar(new Border { Width = 22, Child = icon }.With(b => icon.HorizontalAlignment = HorizontalAlignment.Left),
                    Stack(Text(title, 14, FontWeights.SemiBold, wrap: true),
-                         Text(detail, 13, brush: "QS.TextSecondary", wrap: true).Margin(0, 3, 0, 0)).Margin(10, 0, 0, 0));
+                         Text(detail, 13, brush: "QS.TextSecondary", wrap: true).Margin(0, 3, 0, 0).With(t => detailText?.Invoke(t))).Margin(10, 0, 0, 0));
     }
 
     // MARK: Step indicator

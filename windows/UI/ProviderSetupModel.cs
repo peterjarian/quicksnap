@@ -45,6 +45,10 @@ sealed class ProviderSetupModel
     /// What setup actually connected: the selection, or for Claude Code / Codex without their
     /// CLI, the official ACP version QuickSnap installs instead (same account).
     public AIProvider? Effective { get; private set; }
+    /// npx downloading the agent on its first start: bytes so far, and the total when the
+    /// registry says. null when nothing is being downloaded.
+    public FetchProgress? Fetch { get; private set; }
+    public sealed record FetchProgress(long Done, long? Total);
 
     private string query = "";
     public string Query
@@ -192,6 +196,7 @@ sealed class ProviderSetupModel
         work?.Cancel();
         work = null;
         attempt++;
+        Fetch = null;
     }
 
     public void Back()
@@ -285,7 +290,32 @@ sealed class ProviderSetupModel
         }
         if (!IsCurrent(a)) return;
         Set(new Phase.Connecting());
-        var probe = await Task.Run(() => ACPSession.Probe(agent, cancel), cancel);
+        CancellationTokenSource? watching = null;
+        double startTimeout = 240;
+        if (agent.RunMethod is ACPAgent.Method.Npx npx)
+        {
+            var download = new NpxDownload(npx.Package.Name);
+            if (!await Task.Run(() => download.IsComplete, cancel))
+            {
+                await Task.Run(download.RemoveLeftover, cancel);
+                if (!IsCurrent(a)) return;
+                // On a slow connection the download alone can take many minutes. The bar shows
+                // it's moving, and Back stops it.
+                startTimeout = 1800;
+                Fetch = new FetchProgress(0, null);
+                watching = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                Watch(download, a, watching.Token);
+                Changed?.Invoke();
+            }
+        }
+        ACPSession.ProbeResult probe;
+        try { probe = await Task.Run(() => ACPSession.Probe(agent, cancel, startTimeout), cancel); }
+        finally
+        {
+            watching?.Cancel();
+            watching?.Dispose();
+            if (IsCurrent(a)) Fetch = null;
+        }
         if (!IsCurrent(a)) return;
         switch (probe)
         {
@@ -311,6 +341,34 @@ sealed class ProviderSetupModel
                 Set(new Phase.Failed(failed.Message));
                 break;
         }
+    }
+
+    /// Follows npx filling its cache folder until the download is complete.
+    private async void Watch(NpxDownload download, int a, CancellationToken cancel)
+    {
+        _ = Task.Run(async () =>
+        {
+            if (await download.ExpectedBytes(cancel) is not { } total) return;
+            App.OnUI(() =>
+            {
+                if (cancel.IsCancellationRequested || !IsCurrent(a) || Fetch == null) return;
+                Fetch = Fetch with { Total = total };
+                Changed?.Invoke();
+            });
+        }, cancel);
+        try
+        {
+            while (!cancel.IsCancellationRequested)
+            {
+                var (done, complete) = await Task.Run(() => (download.BytesOnDisk(), download.IsComplete), cancel);
+                if (cancel.IsCancellationRequested || !IsCurrent(a) || Fetch == null) return;
+                Fetch = complete ? null : Fetch with { Done = done };
+                Changed?.Invoke();
+                if (complete) return;
+                await Task.Delay(500, cancel);
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     public void SignIn(ACPSession.AuthMethod method)
@@ -353,6 +411,7 @@ sealed class ProviderSetupModel
         {
             Phase.Installing or Phase.InstallFailed or Phase.MissingCLI or Phase.MissingRunner or Phase.BadPath => (1, 1),
             Phase.Ready => (3, 3),
+            Phase.Connecting when Fetch != null => (1, 1),
             _ => (2, 2),
         },
     };

@@ -296,13 +296,14 @@ sealed class ProviderSetupModel
         if (!IsCurrent(a)) return;
         Set(new Phase.Connecting());
         CancellationTokenSource? watching = null;
+        NpxDownload? downloading = null;
         double startTimeout = 240;
         if (agent.RunMethod is ACPAgent.Method.Npx npx)
         {
-            var download = await NpxDownload.Locate(npx.Package.Name, ACPSession.ProbeDir(), npx.Package.Env ?? []);
-            if (!IsCurrent(a)) return;
-            if (download != null && !await Task.Run(() => download.IsComplete, cancel))
+            var download = NpxDownload.For(npx.Package);
+            if (!await Task.Run(() => download.IsComplete, cancel))
             {
+                downloading = download;
                 await Task.Run(download.RemoveLeftover, cancel);
                 if (!IsCurrent(a)) return;
                 // On a slow connection the download alone can take many minutes. The bar shows
@@ -321,6 +322,8 @@ sealed class ProviderSetupModel
             watching?.Cancel();
             watching?.Dispose();
             if (IsCurrent(a)) Fetch = null;
+            // The probe has killed npx and its process tree by now.
+            downloading?.ReleaseLock();
         }
         if (!IsCurrent(a)) return;
         switch (probe)

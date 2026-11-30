@@ -15,6 +15,8 @@ struct ACPLaunch {
 
 enum ACPInstaller {
     static var agentsDir: URL { ACPRegistry.supportDir.appendingPathComponent("Agents", isDirectory: true) }
+    /// npm's cache for agents that run with npx.
+    static var npmCache: URL { ACPRegistry.supportDir.appendingPathComponent("npm-cache", isDirectory: true) }
 
     /// Registry ids and versions become folder names, so they must be one plain path component.
     static func isSafeComponent(_ s: String) -> Bool {
@@ -86,7 +88,10 @@ enum ACPInstaller {
             throw AIEditor.AIError.cliNotFound(.acp(a.id))
         case .npx(let p):
             guard let npx = AIEditor.which("npx") else { throw AIEditor.AIError.cliNotFound(.acp(a.id)) }
-            return ACPLaunch(executable: npx, args: ["-y", p.package] + (p.args ?? []), env: p.env ?? [:])
+            // A cache of QuickSnap's own (unless the agent picks one): nothing else installs
+            // there, so setup can safely clear a download that was cut off.
+            let env = ["npm_config_cache": npmCache.path].merging(p.env ?? [:]) { _, theirs in theirs }
+            return ACPLaunch(executable: npx, args: ["-y", p.package] + (p.args ?? []), env: env)
         case .uvx(let p):
             guard let uvx = AIEditor.which("uvx") else { throw AIEditor.AIError.cliNotFound(.acp(a.id)) }
             return ACPLaunch(executable: uvx, args: [p.package] + (p.args ?? []), env: p.env ?? [:])
@@ -487,17 +492,11 @@ enum ACPSession {
         return ModelOption(id: v, name: d["name"] as? String ?? v)
     }
 
-    /// Where the probe runs the agent (also where npm looks for a project .npmrc).
-    static func probeDirectory() -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap/acp-probe", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-
     /// Starts the agent and opens a throwaway session, to tell whether it's installed and signed in.
     /// `startTimeout`: how long the agent may take to answer at all (longer while npx downloads it).
     static func probe(_ agent: ACPAgent, startTimeout: Double = 240) async -> Probe {
-        let dir = probeDirectory()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap/acp-probe", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let conn: ACPConnection
         do { conn = try ACPConnection(try ACPInstaller.launch(for: agent), cwd: dir) } catch {
             return .failed(error.localizedDescription)

@@ -233,11 +233,12 @@ final class ProviderSetupModel: ObservableObject {
         guard isCurrent else { return }
         phase = .connecting
         var watcher: Task<Void, Never>?
+        var downloading: NpxDownload?
         var startTimeout: Double = 240
         if case .npx(let pkg) = agent.method {
-            let download = await NpxDownload.locate(spec: pkg.package, cwd: ACPSession.probeDirectory(), env: pkg.env ?? [:])
-            guard isCurrent else { return }
-            if let download, await Task.detached(operation: { !download.isComplete }).value {
+            let download = NpxDownload(pkg)
+            if await Task.detached(operation: { !download.isComplete }).value {
+                downloading = download
                 await Task.detached { download.removeLeftover() }.value
                 guard isCurrent else { return }
                 // On a slow connection the download alone can take many minutes. The bar shows
@@ -249,6 +250,7 @@ final class ProviderSetupModel: ObservableObject {
         }
         let probe = await ACPSession.probe(agent, startTimeout: startTimeout)
         watcher?.cancel()
+        if let downloading { await Task.detached { downloading.releaseLock() }.value } // the probe stopped npx
         if attempt == runningAttempt { fetch = nil }
         guard isCurrent else { return }
         switch probe {

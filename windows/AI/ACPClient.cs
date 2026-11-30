@@ -22,6 +22,8 @@ sealed record ACPLaunch(string Executable, IReadOnlyList<string> Args, IReadOnly
 static class ACPInstaller
 {
     public static string AgentsDir => Path.Combine(ACPRegistry.SupportDir, "Agents");
+    /// npm's cache for agents that run with npx.
+    public static string NpmCache => Path.Combine(ACPRegistry.SupportDir, "npm-cache");
 
     /// Registry ids and versions become folder names, so they must be one plain path component.
     public static bool IsSafeComponent(string s) =>
@@ -98,7 +100,11 @@ static class ACPInstaller
                 throw new AIError(AIError.Kind.CliNotFound, AIProvider.Acp(a.Id));
             case ACPAgent.Method.Npx n:
                 var npx = Shell.Which("npx") ?? throw new AIError(AIError.Kind.CliNotFound, AIProvider.Acp(a.Id));
-                return new ACPLaunch(npx, ["-y", n.Package.Name, .. n.Package.Args ?? []], n.Package.Env ?? []);
+                // A cache of QuickSnap's own (unless the agent picks one): nothing else installs
+                // there, so setup can safely clear a download that was cut off.
+                var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["npm_config_cache"] = NpmCache };
+                foreach (var (k, v) in n.Package.Env ?? []) env[k] = v;
+                return new ACPLaunch(npx, ["-y", n.Package.Name, .. n.Package.Args ?? []], env);
             case ACPAgent.Method.Uvx u:
                 var uvx = Shell.Which("uvx") ?? throw new AIError(AIError.Kind.CliNotFound, AIProvider.Acp(a.Id));
                 return new ACPLaunch(uvx, [u.Package.Name, .. u.Package.Args ?? []], u.Package.Env ?? []);
@@ -501,8 +507,7 @@ static partial class ACPSession
         return ([], null, null);
     }
 
-    /// Where the probe runs the agent (also where npm looks for a project .npmrc).
-    public static string ProbeDir()
+    private static string ProbeDir()
     {
         var dir = Path.Combine(Path.GetTempPath(), "quicksnap", "acp-probe");
         Directory.CreateDirectory(dir);

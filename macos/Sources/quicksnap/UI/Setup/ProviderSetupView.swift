@@ -589,7 +589,8 @@ private struct ProviderConnect: View {
     private static func fetchDetail(_ f: ProviderSetupModel.Fetch) -> String {
         let size = { (n: Int64) in ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
         let amount = f.total.map { "\(size(min(f.done, $0))) of \(size($0))" } ?? "\(size(f.done)) so far"
-        return "It runs with npx, which downloads it once, on the first start. \(amount)."
+        // The amount on a line of its own, so the card doesn't change height as the numbers grow.
+        return "It runs with npx, which downloads it once, on the first start.\n\(amount)"
     }
 
     private func meta(_ a: ACPAgent) -> some View {

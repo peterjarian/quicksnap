@@ -360,7 +360,8 @@ sealed class SetupWindow : Window
     {
         static string Size(long n) => n >= 1_000_000_000 ? $"{n / 1e9:0.0} GB" : $"{n / 1e6:0.0} MB";
         var amount = f.Total is { } total ? $"{Size(Math.Min(f.Done, total))} of {Size(total)}" : $"{Size(f.Done)} so far";
-        return $"It runs with npx, which downloads it once, on the first start. {amount}.";
+        // The amount on a line of its own, so the card doesn't change height as the numbers grow.
+        return $"It runs with npx, which downloads it once, on the first start.\n{amount}";
     }
 
     private UIElement StatusCard(AIProvider p)

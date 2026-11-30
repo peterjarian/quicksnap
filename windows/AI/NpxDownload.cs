@@ -44,13 +44,27 @@ sealed class NpxDownload
         try
         {
             var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+            var files = 0;
             foreach (var f in modules.EnumerateFiles("*", options))
             {
-                try { total += f.Length; } catch { }
+                // A listing reports a file's size as of when it was last closed, so a binary
+                // still being written reads as 0 until it's done. Its open handle knows better.
+                // A package usually has few files; past a few thousand the listing has to do.
+                try { total += ++files <= 5000 ? OpenLength(f) : f.Length; } catch { }
             }
         }
         catch { }
         return total;
+    }
+
+    private static long OpenLength(FileInfo f)
+    {
+        try
+        {
+            using var handle = File.OpenHandle(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return RandomAccess.GetLength(handle);
+        }
+        catch { return f.Length; }
     }
 
     /// The package's unpacked size plus the platform package it pulls in for this PC, from the

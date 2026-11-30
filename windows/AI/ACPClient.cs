@@ -15,13 +15,17 @@ namespace QuickSnap;
 /// The command that starts an ACP agent (it then speaks JSON-RPC over stdio).
 /// `Version`: the installed version, for binary agents (may be older than the registry's).
 /// `Root`: the install folder a downloaded agent has to stay inside, launchers included.
-sealed record ACPLaunch(string Executable, IReadOnlyList<string> Args, IReadOnlyDictionary<string, string> Env, string? Version = null, string? Root = null);
+/// `NpxFolder`: for an npx agent in QuickSnap's own cache, the folder npx installs it in. While
+/// this launch runs, setup leaves that folder alone (`NpxActivity`).
+sealed record ACPLaunch(string Executable, IReadOnlyList<string> Args, IReadOnlyDictionary<string, string> Env, string? Version = null, string? Root = null, string? NpxFolder = null);
 
 // MARK: Installing and launching registry agents
 
 static class ACPInstaller
 {
     public static string AgentsDir => Path.Combine(ACPRegistry.SupportDir, "Agents");
+    /// npm's cache for agents that run with npx.
+    public static string NpmCache => Path.Combine(ACPRegistry.SupportDir, "npm-cache");
 
     /// Registry ids and versions become folder names, so they must be one plain path component.
     public static bool IsSafeComponent(string s) =>
@@ -98,7 +102,13 @@ static class ACPInstaller
                 throw new AIError(AIError.Kind.CliNotFound, AIProvider.Acp(a.Id));
             case ACPAgent.Method.Npx n:
                 var npx = Shell.Which("npx") ?? throw new AIError(AIError.Kind.CliNotFound, AIProvider.Acp(a.Id));
-                return new ACPLaunch(npx, ["-y", n.Package.Name, .. n.Package.Args ?? []], n.Package.Env ?? []);
+                // A cache of QuickSnap's own (unless the agent picks one): nothing else installs
+                // there, so setup can safely clear a download that was cut off.
+                var download = NpxDownload.For(n.Package);
+                var env = new Dictionary<string, string>(n.Package.Env ?? [], StringComparer.OrdinalIgnoreCase);
+                if (download.Owned) env["npm_config_cache"] = NpmCache;
+                return new ACPLaunch(npx, ["-y", n.Package.Name, .. n.Package.Args ?? []], env,
+                                     NpxFolder: download.Owned ? download.Folder : null);
             case ACPAgent.Method.Uvx u:
                 var uvx = Shell.Which("uvx") ?? throw new AIError(AIError.Kind.CliNotFound, AIProvider.Acp(a.Id));
                 return new ACPLaunch(uvx, [u.Package.Name, .. u.Package.Args ?? []], u.Package.Env ?? []);
@@ -247,6 +257,7 @@ sealed class ACPConnection : IDisposable
 
     public ACPConnection(ACPLaunch launch, string cwd)
     {
+        if (launch.NpxFolder is { } npxFolder) NpxActivity.Begin(npxFolder);
         try
         {
             var info = Shell.StartInfo(launch.Executable, launch.Args, cwd, launch.Root);
@@ -256,7 +267,17 @@ sealed class ACPConnection : IDisposable
         }
         catch (Exception e)
         {
+            if (launch.NpxFolder is { } f) NpxActivity.End(f);
             throw AIError.Failed($"Couldn't start {launch.Executable}: {e.Message}");
+        }
+        if (launch.NpxFolder is { } folder)
+        {
+            var started = process;
+            _ = Task.Run(async () =>
+            {
+                try { await started.WaitForExitAsync(); } catch { }
+                finally { NpxActivity.End(folder); }
+            });
         }
         _ = Task.Run(ReadLoop);
         _ = Task.Run(ErrorLoop);
@@ -509,7 +530,8 @@ static partial class ACPSession
     }
 
     /// Starts the agent and opens a throwaway session, to tell whether it's installed and signed in.
-    public static async Task<ProbeResult> Probe(ACPAgent agent, CancellationToken cancel)
+    /// `startTimeout`: how long the agent may take to answer at all (longer while npx downloads it).
+    public static async Task<ProbeResult> Probe(ACPAgent agent, CancellationToken cancel, double startTimeout = 240)
     {
         var dir = ProbeDir();
         ACPConnection conn;
@@ -520,7 +542,7 @@ static partial class ACPSession
             try
             {
                 // Generous: npx/uvx may download the package on first run.
-                var initResult = await conn.Request("initialize", InitializeParams(), 240, cancel);
+                var initResult = await conn.Request("initialize", InitializeParams(), startTimeout, cancel);
                 var version = initResult["agentInfo"].Obj()?["version"].Str();
                 var auth = AuthMethods(initResult);
                 try

@@ -49,6 +49,16 @@ final class ProviderSetupModel: ObservableObject {
     /// What setup actually connected: the selection, or for Claude Code / Codex without their
     /// CLI, the official ACP version QuickSnap installs instead (same account).
     @Published private(set) var effective: AIProvider?
+    /// npx downloading the agent on its first start: bytes so far, and the total when the
+    /// registry says. nil when nothing is being downloaded.
+    @Published private(set) var fetch: Fetch?
+    struct Fetch: Equatable {
+        var done: Int64
+        var total: Int64?
+        /// The registry's total, while it still holds: it leaves out deeper dependencies, so
+        /// past it only the amount so far is shown.
+        var knownTotal: Int64? { total.flatMap { done <= $0 ? $0 : nil } }
+    }
     private var work: Task<Void, Never>?
 
     init(selection: AIProvider? = nil) {
@@ -149,6 +159,7 @@ final class ProviderSetupModel: ObservableObject {
         work?.cancel()
         work = nil
         attempt += 1
+        fetch = nil
     }
 
     func back() {
@@ -221,7 +232,24 @@ final class ProviderSetupModel: ObservableObject {
         }
         guard isCurrent else { return }
         phase = .connecting
-        let probe = await ACPSession.probe(agent)
+        var watcher: Task<Void, Never>?
+        var startTimeout: Double = 240
+        if case .npx(let pkg) = agent.method {
+            let download = NpxDownload(pkg)
+            if !download.isPinned { startTimeout = 1800 } // may be fetching an update
+            if await Task.detached(operation: { !download.isComplete }).value {
+                await Task.detached { download.removeLeftover() }.value
+                guard isCurrent else { return }
+                // On a slow connection the download alone can take many minutes. The bar shows
+                // it's moving, and Back stops it.
+                startTimeout = 1800
+                fetch = Fetch(done: 0, total: nil)
+                watcher = watch(download)
+            }
+        }
+        let probe = await ACPSession.probe(agent, startTimeout: startTimeout)
+        watcher?.cancel()
+        if attempt == runningAttempt { fetch = nil }
         guard isCurrent else { return }
         switch probe {
         case .ready(let models, let current, let version):
@@ -233,6 +261,25 @@ final class ProviderSetupModel: ObservableObject {
                 .compactMap { $0 }.joined(separator: " · "))
         case .needsAuth(let methods): phase = .needsAuth(methods)
         case .failed(let message): phase = .failed(message)
+        }
+    }
+
+    /// Follows npx filling its cache folder until the download is complete.
+    private func watch(_ download: NpxDownload) -> Task<Void, Never> {
+        let a = runningAttempt
+        return Task {
+            let sizer = Task {
+                let total = await download.expectedBytes()
+                if !Task.isCancelled, self.attempt == a, total != nil { self.fetch?.total = total }
+            }
+            defer { sizer.cancel() }
+            while !Task.isCancelled {
+                let (done, complete) = await Task.detached { (download.bytesOnDisk(), download.isComplete) }.value
+                guard !Task.isCancelled, self.attempt == a, self.fetch != nil else { return }
+                if complete { self.fetch = nil; return }
+                self.fetch?.done = done
+                try? await Task.sleep(for: .milliseconds(500))
+            }
         }
     }
 
@@ -275,6 +322,7 @@ final class ProviderSetupModel: ObservableObject {
         case .connect:
             switch phase {
             case .installing, .installFailed, .missingCLI, .missingRunner, .badPath: return (1, 1)
+            case .connecting where fetch != nil: return (1, 1)
             case .ready: return (3, 3)
             default: return (2, 2)
             }
@@ -545,6 +593,13 @@ private struct ProviderConnect: View {
         }
     }
 
+    private static func fetchDetail(_ f: ProviderSetupModel.Fetch) -> String {
+        let size = { (n: Int64) in ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+        let amount = f.knownTotal.map { "\(size(f.done)) of \(size($0))" } ?? "\(size(f.done)) so far"
+        // The amount on a line of its own, so the card doesn't change height as the numbers grow.
+        return "It runs with npx, which downloads it once, on the first start.\n\(amount)"
+    }
+
     private func meta(_ a: ACPAgent) -> some View {
         HStack(spacing: 6) {
             Text("v\(a.version)")
@@ -559,9 +614,14 @@ private struct ProviderConnect: View {
     @ViewBuilder private func statusCard(_ p: AIProvider, _ agent: ACPAgent?) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             switch model.phase {
+            case .connecting where model.fetch != nil:
+                let f = model.fetch!
+                StatusRow(state: .working, title: "Downloading \(p.name)…", detail: Self.fetchDetail(f))
+                ProgressView(value: f.knownTotal.map { min(Double(f.done) / Double(max($0, 1)), 0.99) } ?? 0)
+                    .progressViewStyle(.linear).opacity(f.knownTotal == nil ? 0.4 : 1)
             case .idle, .connecting:
                 StatusRow(state: .working, title: "Connecting to \(p.name)…",
-                          detail: (agent ?? model.effective?.acpAgent).map { ACPInstaller.runner($0) != nil ? "The first start can take a minute while \(ACPInstaller.runner($0)!) fetches it." : "Starting the agent and checking your sign-in." } ?? "Checking the \(p.binaryName) CLI.")
+                          detail: (agent ?? model.effective?.acpAgent) != nil ? "Starting the agent and checking your sign-in." : "Checking the \(p.binaryName) CLI.")
             case .installing(let f):
                 StatusRow(state: .working, title: "Downloading \(p.name)…",
                           detail: agent.flatMap { if case .binary(let t) = $0.method, t.sha256 != nil { return true } else { return nil } } != nil

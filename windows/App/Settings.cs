@@ -67,6 +67,10 @@ sealed record AIProvider
     };
 
     public string RawValue => IsACP ? $"acp:{AcpID}" : kind;
+
+    /// The ID. The generated record ToString would print every property, and `Listed` returns
+    /// the provider itself, so it recursed until the stack ran out (setup hung on "Connecting…").
+    public override string ToString() => RawValue;
     public string ID => RawValue;
     public bool IsACP => kind == "acp";
 

@@ -9,12 +9,17 @@ struct ACPLaunch {
     var env: [String: String]
     /// The installed version, for binary agents (may be older than the registry's).
     var version: String?
+    /// For an npx agent in QuickSnap's own cache: the folder npx installs it in. While this
+    /// launch runs, setup leaves that folder alone (`NpxActivity`).
+    var npxFolder: String?
 }
 
 // MARK: Installing and launching registry agents
 
 enum ACPInstaller {
     static var agentsDir: URL { ACPRegistry.supportDir.appendingPathComponent("Agents", isDirectory: true) }
+    /// npm's cache for agents that run with npx.
+    static var npmCache: URL { ACPRegistry.supportDir.appendingPathComponent("npm-cache", isDirectory: true) }
 
     /// Registry ids and versions become folder names, so they must be one plain path component.
     static func isSafeComponent(_ s: String) -> Bool {
@@ -86,7 +91,13 @@ enum ACPInstaller {
             throw AIEditor.AIError.cliNotFound(.acp(a.id))
         case .npx(let p):
             guard let npx = AIEditor.which("npx") else { throw AIEditor.AIError.cliNotFound(.acp(a.id)) }
-            return ACPLaunch(executable: npx, args: ["-y", p.package] + (p.args ?? []), env: p.env ?? [:])
+            // A cache of QuickSnap's own (unless the agent picks one): nothing else installs
+            // there, so setup can safely clear a download that was cut off.
+            let download = NpxDownload(p)
+            var env = p.env ?? [:]
+            if download.owned { env["npm_config_cache"] = npmCache.path }
+            return ACPLaunch(executable: npx, args: ["-y", p.package] + (p.args ?? []), env: env,
+                             npxFolder: download.owned ? download.folder.path : nil)
         case .uvx(let p):
             guard let uvx = AIEditor.which("uvx") else { throw AIEditor.AIError.cliNotFound(.acp(a.id)) }
             return ACPLaunch(executable: uvx, args: [p.package] + (p.args ?? []), env: p.env ?? [:])
@@ -262,7 +273,11 @@ final class ACPConnection: @unchecked Sendable {
         env["PATH"] = AIEditor.loginPATH
         env.removeValue(forKey: "CLAUDECODE")
         env.removeValue(forKey: "CLAUDE_CODE_ENTRYPOINT")
-        for (k, v) in launch.env { env[k] = v }
+        for (k, v) in launch.env {
+            // One spelling only: npm reads npm_config_* in any case, and two would conflict.
+            for other in env.keys where other != k && other.caseInsensitiveCompare(k) == .orderedSame { env[other] = nil }
+            env[k] = v
+        }
         process.environment = env
         process.standardInput = input
         process.standardOutput = output
@@ -277,7 +292,9 @@ final class ACPConnection: @unchecked Sendable {
                 if self.stderrTail.count > 8192 { self.stderrTail = self.stderrTail.suffix(4096) }
             }
         }
+        let npxFolder = launch.npxFolder
         process.terminationHandler = { [weak self] p in
+            if let npxFolder { NpxActivity.end(npxFolder) }
             // Handle replies it wrote just before exiting, then fail whatever is still waiting.
             guard let self else { return }
             let out = self.output.fileHandleForReading
@@ -285,7 +302,9 @@ final class ACPConnection: @unchecked Sendable {
             if let rest = try? out.readToEnd(), !rest.isEmpty { self.received(rest) }
             self.shutDown("exited (code \(p.terminationStatus))")
         }
+        if let npxFolder { NpxActivity.begin(npxFolder) }
         do { try process.run() } catch {
+            if let npxFolder { NpxActivity.end(npxFolder) }
             throw AIEditor.AIError.failed("Couldn't start \(launch.executable): \(error.localizedDescription)")
         }
     }
@@ -488,7 +507,8 @@ enum ACPSession {
     }
 
     /// Starts the agent and opens a throwaway session, to tell whether it's installed and signed in.
-    static func probe(_ agent: ACPAgent) async -> Probe {
+    /// `startTimeout`: how long the agent may take to answer at all (longer while npx downloads it).
+    static func probe(_ agent: ACPAgent, startTimeout: Double = 240) async -> Probe {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap/acp-probe", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let conn: ACPConnection
@@ -498,7 +518,7 @@ enum ACPSession {
         defer { conn.close() }
         do {
             // Generous: npx/uvx may download the package on first run.
-            let initResult = try await conn.request("initialize", initializeParams(), timeout: 240)
+            let initResult = try await conn.request("initialize", initializeParams(), timeout: startTimeout)
             let version = (initResult["agentInfo"] as? [String: Any])?["version"] as? String
             let auth = authMethods(initResult)
             do {
@@ -548,7 +568,8 @@ enum ACPSession {
                     && !risky.contains(k) && !k.hasPrefix("DYLD_") && !k.hasPrefix("LD_")
             }
             .sorted { $0.key < $1.key }
-            .map { "export \($0.key)=\(q($0.value))" }
+            // One spelling only: npm reads npm_config_* in any case, and two would conflict.
+            .map { "unset \($0.key.uppercased()) \($0.key.lowercased()); export \($0.key)=\(q($0.value))" }
         let command = ([launch.executable] + launch.args + args).map(q).joined(separator: " ")
         let banner = "Signing in to \(title) for QuickSnap. When it's done, return to QuickSnap and press Check Again."
         let script = """

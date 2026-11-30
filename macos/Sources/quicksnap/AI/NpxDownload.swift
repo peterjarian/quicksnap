@@ -60,7 +60,13 @@ struct NpxDownload: Sendable {
                 }
                 // A live npm touches its lock every second. One QuickSnap saw exit leaves it
                 // untouched: give that a few seconds to show (npm rounds the time to seconds).
-                if abandoned, age() < Self.untouched { Thread.sleep(forTimeInterval: Self.untouched - age()) }
+                if abandoned {
+                    // Until it's been untouched long enough, or clearly is still being touched.
+                    let deadline = Date().addingTimeInterval(Self.untouched + 1)
+                    while age() < Self.untouched, Date() < deadline {
+                        Thread.sleep(forTimeInterval: max(0.05, Self.untouched - age() + 0.05))
+                    }
+                }
                 guard age() > Self.staleLock || (abandoned && age() >= Self.untouched) else { return }
                 try? fm.removeItem(at: lock)
             }

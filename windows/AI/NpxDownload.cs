@@ -72,7 +72,13 @@ sealed partial class NpxDownload
                     TimeSpan Age() => DateTime.UtcNow - Directory.GetLastWriteTimeUtc(lockPath);
                     // A live npm touches its lock every second. One QuickSnap saw exit leaves it
                     // untouched: give that a few seconds to show (npm rounds the time to seconds).
-                    if (abandoned && Untouched - Age() is { Ticks: > 0 } wait) Thread.Sleep(wait);
+                    if (abandoned)
+                    {
+                        // Until it's been untouched long enough, or clearly is still being touched.
+                        var deadline = DateTime.UtcNow + Untouched + TimeSpan.FromSeconds(1);
+                        while (Age() < Untouched && DateTime.UtcNow < deadline)
+                            Thread.Sleep(TimeSpan.FromMilliseconds(Math.Max(50, (Untouched - Age()).TotalMilliseconds + 50)));
+                    }
                     if (Age() <= StaleLock && !(abandoned && Age() >= Untouched)) return;
                     Directory.Delete(lockPath, recursive: true);
                 }

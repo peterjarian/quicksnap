@@ -235,9 +235,9 @@ final class ProviderSetupModel: ObservableObject {
         var watcher: Task<Void, Never>?
         var startTimeout: Double = 240
         if case .npx(let pkg) = agent.method {
-            let download = await NpxDownload.locate(spec: pkg.package, cwd: ACPSession.probeDirectory())
+            let download = await NpxDownload.locate(spec: pkg.package, cwd: ACPSession.probeDirectory(), env: pkg.env ?? [:])
             guard isCurrent else { return }
-            if await Task.detached(operation: { !download.isComplete }).value {
+            if let download, await Task.detached(operation: { !download.isComplete }).value {
                 await Task.detached { download.removeLeftover() }.value
                 guard isCurrent else { return }
                 // On a slow connection the download alone can take many minutes. The bar shows

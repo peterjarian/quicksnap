@@ -263,13 +263,17 @@ static class AIEditor
     public sealed record ProcessResult(string Stdout, string Stderr, int Status, bool StoppedEarly);
 
     /// `stopWhen`: a file whose appearance means the work is done; the process is then stopped.
+    /// `env`: variables to set on top of QuickSnap's own.
     public static async Task<ProcessResult> Run(string binary, IEnumerable<string> args, byte[]? stdin, string cwd,
-                                                double timeout = 150, string? stopWhen = null)
+                                                double timeout = 150, string? stopWhen = null,
+                                                IReadOnlyDictionary<string, string>? env = null)
     {
         Process p;
         try
         {
-            p = Process.Start(Shell.StartInfo(binary, args, cwd)) ?? throw new InvalidOperationException("no process");
+            var info = Shell.StartInfo(binary, args, cwd);
+            foreach (var (k, v) in env ?? new Dictionary<string, string>()) info.Environment[k] = v;
+            p = Process.Start(info) ?? throw new InvalidOperationException("no process");
         }
         catch (Exception e)
         {

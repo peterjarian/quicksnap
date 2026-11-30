@@ -24,22 +24,19 @@ sealed class NpxDownload
         Folder = Path.Combine(cache, "_npx", hash);
     }
 
-    /// The download for `spec`, in the cache npm itself reports when started from `cwd` (the
-    /// folder the agent runs in), so .npmrc files and npm_config_* variables are honoured.
-    public static async Task<NpxDownload> Locate(string spec, string cwd)
+    /// The download for `spec`, in the cache npm itself reports when started like the agent:
+    /// from `cwd`, with the agent's `env`, so .npmrc files and npm_config_* variables count.
+    /// null when npm can't say; setup then doesn't watch or clean anything.
+    public static async Task<NpxDownload?> Locate(string spec, string cwd, IReadOnlyDictionary<string, string> env)
     {
-        string? cache = null;
         try
         {
-            if (Shell.Which("npm") is { } npm)
-            {
-                var r = await AIEditor.Run(npm, ["config", "get", "cache"], null, cwd, timeout: 15);
-                var line = r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault();
-                if (r.Status == 0 && line != null && Path.IsPathFullyQualified(line)) cache = line;
-            }
+            if (Shell.Which("npm") is not { } npm) return null;
+            var r = await AIEditor.Run(npm, ["config", "get", "cache"], null, cwd, timeout: 15, env: env);
+            var line = r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault();
+            return r.Status == 0 && line != null && Path.IsPathFullyQualified(line) ? new NpxDownload(spec, line) : null;
         }
-        catch { }
-        return new NpxDownload(spec, cache ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "npm-cache"));
+        catch { return null; } // not found, or timed out
     }
 
     /// npx writes the folder's package.json last, once everything is in place.
@@ -59,10 +56,34 @@ sealed class NpxDownload
             var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
             var newest = root.EnumerateFileSystemInfos("*", options).Select(i => i.LastWriteTimeUtc).Append(root.LastWriteTimeUtc).Max();
             if (DateTime.UtcNow - newest < QuietTime) return;
-            Directory.Delete(Folder, recursive: true);
+
+            // The deletion happens under npm's lock, so an npx that starts meanwhile waits for it
+            // instead of losing its files. A lock left by an npx that was killed is taken over
+            // the way npm does, once it's stale.
+            var lockPath = Path.Combine(Folder, "concurrency.lock");
+            if (Directory.Exists(lockPath))
+            {
+                if (DateTime.UtcNow - Directory.GetLastWriteTimeUtc(lockPath) < QuietTime) return;
+                Directory.Delete(lockPath, recursive: true);
+            }
+            // Like npm's mkdir: fails if someone else just took it.
+            if (!CreateDirectoryW(lockPath, IntPtr.Zero)) return;
+            try
+            {
+                // Empties the folder and keeps it: npx installs into an empty folder like a new
+                // one, and nothing is deleted once the lock is released.
+                foreach (var dir in root.EnumerateDirectories().Where(d => !d.Name.Equals("concurrency.lock", StringComparison.OrdinalIgnoreCase)))
+                    dir.Delete(recursive: true);
+                foreach (var file in root.EnumerateFiles()) file.Delete();
+            }
+            finally { Directory.Delete(lockPath); }
         }
         catch { }
     }
+
+    /// Unlike Directory.CreateDirectory, fails when the folder already exists.
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateDirectoryW(string path, IntPtr securityAttributes);
 
     /// npm calls its lock stale after a minute without a touch.
     private static readonly TimeSpan QuietTime = TimeSpan.FromSeconds(90);

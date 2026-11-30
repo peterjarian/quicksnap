@@ -1,4 +1,5 @@
 import CryptoKit
+import os
 import Foundation
 
 /// What npx does on an agent's first start: it downloads the package into its own cache
@@ -16,17 +17,45 @@ struct NpxDownload: Sendable {
         folder = cache.appendingPathComponent("_npx/\(hash)", isDirectory: true)
     }
 
-    /// The download for `spec`, in the cache npm itself reports when started from `cwd` (the
-    /// folder the agent runs in), so `.npmrc` files and npm_config_* variables are honoured.
-    static func locate(spec: String, cwd: URL) async -> NpxDownload {
-        var cache: URL?
-        if let npm = AIEditor.which("npm"),
-           let r = try? await AIEditor.run(npm, ["config", "get", "cache"], stdin: nil, cwd: cwd, timeout: 15), r.status == 0,
-           let line = String(data: r.stdout, encoding: .utf8)?.split(whereSeparator: \.isNewline).last?.trimmingCharacters(in: .whitespaces),
-           line.hasPrefix("/") {
-            cache = URL(fileURLWithPath: line, isDirectory: true)
+    /// The download for `spec`, in the cache npm itself reports when started like the agent:
+    /// from `cwd`, with the agent's `env`, so .npmrc files and npm_config_* variables count.
+    /// nil when npm can't say; setup then doesn't watch or clean anything.
+    static func locate(spec: String, cwd: URL, env: [String: String]) async -> NpxDownload? {
+        guard let npm = AIEditor.which("npm"), let cache = await npmCache(npm, cwd: cwd, env: env) else { return nil }
+        return NpxDownload(spec: spec, cache: cache)
+    }
+
+    /// `npm config get cache`, killed after 15 seconds. Its output goes to a file rather than a
+    /// pipe, so a child process that keeps a pipe open can't hold setup up.
+    private static func npmCache(_ npm: String, cwd: URL, env extra: [String: String]) async -> URL? {
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("quicksnap-npm-cache-\(UUID().uuidString).txt")
+        guard FileManager.default.createFile(atPath: out.path, contents: nil), let handle = try? FileHandle(forWritingTo: out) else { return nil }
+        defer { try? handle.close(); try? FileManager.default.removeItem(at: out) }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: npm)
+        p.arguments = ["config", "get", "cache"]
+        p.currentDirectoryURL = cwd
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = AIEditor.loginPATH
+        for (k, v) in extra { env[k] = v }
+        p.environment = env
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = handle
+        p.standardError = FileHandle.nullDevice
+        let exited: Bool = await withCheckedContinuation { done in
+            let once = OSAllocatedUnfairLock(initialState: false)
+            func finish(_ ok: Bool) { if once.withLock({ let first = !$0; $0 = true; return first }) { done.resume(returning: ok) } }
+            p.terminationHandler = { _ in finish(true) }
+            do { try p.run() } catch { finish(false); return }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
+                if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+                finish(false)
+            }
         }
-        return NpxDownload(spec: spec, cache: cache ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".npm", isDirectory: true))
+        guard exited, p.terminationStatus == 0, let text = try? String(contentsOf: out, encoding: .utf8),
+              let line = text.split(whereSeparator: \.isNewline).last?.trimmingCharacters(in: .whitespaces),
+              line.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: line, isDirectory: true)
     }
 
     /// npx writes the folder's package.json last, once everything is in place.
@@ -37,6 +66,9 @@ struct NpxDownload: Sendable {
     /// Removes such a leftover so the next start begins fresh, but never one that's still being
     /// installed (from a terminal, say): npm holds `concurrency.lock` there and touches it every
     /// second; older npm versions have no lock, so the folder must also have been quiet a while.
+    ///
+    /// The deletion itself happens under npm's lock (an atomically created folder), so an npx
+    /// that starts meanwhile waits for it instead of losing its files.
     func removeLeftover() {
         let fm = FileManager.default
         guard fm.fileExists(atPath: folder.appendingPathComponent("node_modules").path), !isComplete else { return }
@@ -46,7 +78,19 @@ struct NpxDownload: Sendable {
             for case let url as URL in items { newest = max(newest, Self.modified(url)) }
         }
         guard newest < quiet else { return }
-        try? fm.removeItem(at: folder)
+        let lock = folder.appendingPathComponent("concurrency.lock", isDirectory: true)
+        // A lock left by an npx that was killed: take it over the way npm does, once it's stale.
+        if fm.fileExists(atPath: lock.path) {
+            guard Self.modified(lock) < quiet else { return }
+            try? fm.removeItem(at: lock)
+        }
+        guard (try? fm.createDirectory(at: lock, withIntermediateDirectories: false)) != nil else { return }
+        // Empties the folder and keeps it: npx installs into an empty folder like a new one, and
+        // nothing is deleted once the lock is released.
+        defer { try? fm.removeItem(at: lock) }
+        for item in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where item.lastPathComponent != lock.lastPathComponent {
+            try? fm.removeItem(at: item)
+        }
     }
 
     /// npm calls its lock stale after a minute without a touch.

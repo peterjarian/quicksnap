@@ -299,9 +299,9 @@ sealed class ProviderSetupModel
         double startTimeout = 240;
         if (agent.RunMethod is ACPAgent.Method.Npx npx)
         {
-            var download = await NpxDownload.Locate(npx.Package.Name, ACPSession.ProbeDir());
+            var download = await NpxDownload.Locate(npx.Package.Name, ACPSession.ProbeDir(), npx.Package.Env ?? []);
             if (!IsCurrent(a)) return;
-            if (!await Task.Run(() => download.IsComplete, cancel))
+            if (download != null && !await Task.Run(() => download.IsComplete, cancel))
             {
                 await Task.Run(download.RemoveLeftover, cancel);
                 if (!IsCurrent(a)) return;
